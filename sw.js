@@ -5,7 +5,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.0.0';
+const CACHE_VERSION = 'v1.0.1';
 const SHELL_CACHE = 'focus-flight-shell-' + CACHE_VERSION;
 const RUNTIME_CACHE = 'focus-flight-runtime-' + CACHE_VERSION;
 const TILE_CACHE = 'focus-flight-tiles-' + CACHE_VERSION;
@@ -34,10 +34,9 @@ const CDN_ASSETS = [
 
 function isTileHost(hostname) {
   return (
-    hostname === 'basemaps.cartocdn.com' ||
-    hostname.endsWith('.basemaps.cartocdn.com') ||
-    hostname === 'server.arcgisonline.com' ||
-    hostname.endsWith('.tile.openstreetmap.org')
+    hostname === 'tile.openstreetmap.org' ||
+    hostname.endsWith('.tile.openstreetmap.org') ||
+    hostname === 'server.arcgisonline.com'
   );
 }
 
