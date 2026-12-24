@@ -37,11 +37,11 @@
   const TILE_LAYERS = Object.freeze({
     dark: {
       name: 'Koyu Radar',
-      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       options: {
-        subdomains: 'abcd',
+        subdomains: 'abc',
         maxZoom: 18,
-        attribution: '&copy; OpenStreetMap &copy; CARTO'
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>'
       }
     },
     satellite: {
@@ -54,11 +54,11 @@
     },
     light: {
       name: 'Açık Sokak',
-      url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       options: {
-        subdomains: 'abcd',
+        subdomains: 'abc',
         maxZoom: 18,
-        attribution: '&copy; OpenStreetMap &copy; CARTO'
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>'
       }
     }
   });
@@ -140,7 +140,7 @@
     planeMarker: null,
     flownLine: null,
     remLine: null,
-    cachedRoute: null,          // { points, unwrapped, cumKm, totalKm, shift }
+    cachedRoute: null,          // { raw, unwrapped, totalKm, initialHeading, shift }
     fallbackView: { scale: 1, offsetX: 0, offsetY: 0, width: 0, height: 0 },
     fallbackResizeObserver: null
   };
@@ -718,8 +718,8 @@
 
       const now = ctx.currentTime;
       const notes =
-        kind === 'takeoff' ? [523.25, 659.25] :      // C5 -> E5 (yumuşak kalkış)
-        kind === 'descent' ? [587.33] :              // D5 (tek anons zili)
+        kind === 'takeoff' ? [523.25, 659.25] :         // C5 -> E5 (yumuşak kalkış)
+        kind === 'descent' ? [587.33] :                 // D5 (tek anons zili)
         kind === 'landing' ? [783.99, 659.25, 523.25] : // G5 -> E5 -> C5 (iniş)
         [659.25, 523.25];
 
@@ -920,6 +920,7 @@
       const cfg = TILE_LAYERS[key];
       state.tileLayer = window.L.tileLayer(cfg.url, cfg.options).addTo(state.leafletMap);
       state.tileLayer.bringToBack();
+      state.leafletMap.getContainer().classList.toggle('ff-dark-tiles', key === 'dark');
       updateRouteStrokeColors();
     } else if (state.usingFallback) {
       drawFallbackMap(getCurrentProgress());
