@@ -1,25 +1,26 @@
 {
-  "id": "./",
   "name": "Focus Flight — Odak Uçuşu",
-  "short_name": "FocusFlight",
-  "description": "Tüm dünya haritası üzerinde gerçek büyük daire rotalarında uçarak odaklanmanızı sağlayan havacılık temalı PWA zamanlayıcı.",
-  "lang": "tr",
-  "dir": "ltr",
-  "start_url": "./index.html",
+  "short_name": "Focus Flight",
+  "description": "Harita tabanlı odak uçuşu, sisli dünya keşfi, gerçek uçuş süresi planlayıcı ve gelişmiş pasaport günlüğü.",
+  "id": "./",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "display_override": [
     "standalone",
     "minimal-ui"
   ],
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#070b14",
   "theme_color": "#070b14",
+  "lang": "tr",
+  "dir": "ltr",
   "categories": [
     "productivity",
     "utilities",
     "lifestyle"
   ],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "./icon.svg",
@@ -29,7 +30,7 @@
     },
     {
       "src": "./icon.svg",
-      "sizes": "any",
+      "sizes": "192x192 512x512",
       "type": "image/svg+xml",
       "purpose": "maskable"
     }
@@ -38,8 +39,8 @@
     {
       "name": "Yeni Uçuş Planla",
       "short_name": "Yeni Uçuş",
-      "description": "Hemen kalkış ve varış seçerek odak uçuşunu başlat",
-      "url": "./index.html?action=new",
+      "description": "Süreye göre rota seçip odak uçuşu başlat",
+      "url": "./?action=new",
       "icons": [
         {
           "src": "./icon.svg",
@@ -49,10 +50,23 @@
       ]
     },
     {
-      "name": "Uçuş Günlüğü",
+      "name": "Pasaport & İstatistik",
       "short_name": "Pasaport",
-      "description": "Tamamlanan uçuşlarını, saatlerini ve mühürlerini gör",
-      "url": "./index.html?tab=log",
+      "description": "Uçuş geçmişini, mühürleri ve detaylı grafikleri gör",
+      "url": "./?tab=log",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "Ayarlar & Harita",
+      "short_name": "Ayarlar",
+      "description": "Harita katmanını, sis ayarını ve havalimanı veritabanını yönet",
+      "url": "./?tab=settings",
       "icons": [
         {
           "src": "./icon.svg",
