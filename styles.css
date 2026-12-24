@@ -184,6 +184,11 @@ textarea:focus-visible {
   outline: none;
 }
 
+/* Koyu Radar modu: yalnızca harita karolarını koyulaştırır */
+.leaflet-container.ff-dark-tiles .leaflet-tile-pane {
+  filter: invert(96%) hue-rotate(180deg) brightness(82%) contrast(94%) saturate(42%);
+}
+
 .leaflet-control-attribution {
   background: rgba(7, 11, 20, 0.58) !important;
   color: rgba(148, 163, 184, 0.72) !important;
