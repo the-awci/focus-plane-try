@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b14" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="Tüm dünya haritası üzerinde gerçek büyük daire rotalarında uçarak odaklanmanızı sağlayan havacılık temalı PWA zamanlayıcı." />
+
+  <!-- PWA & Ana Ekran Ayarları (Android & iOS) -->
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FocusFlight" />
+  <meta name="format-detection" content="telephone=no" />
+
+  <title>Focus Flight — Odak Uçuşu</title>
+
+  <!-- Leaflet Dünya Haritası -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Sıralı ve engelsiz script yüklemesi -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="" defer></script>
+  <script src="./airports.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body class="app-body">
+  <!-- Tam Ekran Harita Katmanı -->
+  <main id="map-wrapper" aria-label="Dünya uçuş haritası">
+    <div id="map" role="application" aria-label="Etkileşimli dünya haritası"></div>
+    <canvas id="fallback-map" aria-hidden="true"></canvas>
+    <div class="map-vignette" aria-hidden="true"></div>
+  </main>
+
+  <!-- Üst Uçuş Kontrol Çubuğu (HUD) -->
+  <header class="hud-top">
+    <div class="hud-brand-group">
+      <div class="status-pill" id="hud-status-pill">
+        <span class="status-dot" id="hud-status-dot" aria-hidden="true"></span>
+        <span id="hud-status-text">HAZIR</span>
+      </div>
+      <span class="callsign-chip" id="hud-callsign" hidden>FF-101</span>
+    </div>
+
+    <div class="hud-actions" role="toolbar" aria-label="Harita araçları">
+      <button type="button" class="icon-btn" id="btn-pin-mode" title="Haritadan nokta seç" aria-label="Haritadan nokta seç" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/>
+          <circle cx="12" cy="11" r="2.2"/>
+        </svg>
+      </button>
+
+      <button type="button" class="icon-btn" id="btn-gps" title="Mevcut konumumu kullan" aria-label="Mevcut konumumu kullan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <circle cx="12" cy="12" r="8"/>
+          <path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>
+        </svg>
+      </button>
+
+      <button type="button" class="icon-btn" id="btn-map-style" title="Harita görünümünü değiştir" aria-label="Harita görünümünü değiştir">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+          <polyline points="2 12 12 17 22 12"/>
+          <polyline points="2 17 12 22 22 17"/>
+        </svg>
+      </button>
+
+      <button type="button" class="icon-btn" id="btn-audio-quick" title="Kabin sesi" aria-label="Kabin sesini aç veya kapat" aria-pressed="false">
+        <svg class="icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <line x1="23" y1="9" x2="17" y2="15"/>
+          <line x1="17" y1="9" x2="23" y2="15"/>
+        </svg>
+        <svg class="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+          <path d="M19 5a10 10 0 0 1 0 14"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Haritadan Nokta Seçim Uyarısı -->
+  <div id="pin-banner" class="pin-banner" role="status" aria-live="polite" hidden>
+    <div class="pin-banner-text">
+      <strong id="pin-banner-title">Varış noktası seç</strong>
+      <span id="pin-banner-desc">Dünya üzerinde herhangi bir yere dokun</span>
+    </div>
+    <div class="pin-banner-actions">
+      <button type="button" class="pill-btn pill-btn-small" id="btn-pin-target-toggle">Kalkış</button>
+      <button type="button" class="pill-btn pill-btn-small pill-btn-ghost" id="btn-pin-cancel">İptal</button>
+    </div>
+  </div>
+
+  <!-- Harita Katmanı Sağ Alt Hızlı Butonu -->
+  <button type="button" class="map-fab" id="btn-fit-route" title="Rotayı ekrana sığdır" aria-label="Rotayı ekrana sığdır">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 9V5a2 2 0 0 1 2-2h4"/>
+      <path d="M21 9V5a2 2 0 0 0-2-2h-4"/>
+      <path d="M3 15v4a2 2 0 0 0 2 2h4"/>
+      <path d="M21 15v4a2 2 0 0 1-2 2h-4"/>
+      <circle cx="12" cy="12" r="2"/>
+    </svg>
+  </button>
+
+  <!-- Ana Alt Panel (Bottom Sheet) -->
+  <section id="bottom-sheet" class="bottom-sheet" data-sheet-state="expanded" aria-label="Kontrol paneli">
+    <button type="button" class="sheet-handle-btn" id="sheet-handle" aria-label="Paneli genişlet veya küçült" aria-expanded="true">
+      <span class="sheet-handle-bar" aria-hidden="true"></span>
+    </button>
+
+    <div class="sheet-scroll" id="sheet-scroll">
+      <!-- 1. GÖRÜNÜM: ROTA PLANLAMA -->
+      <div id="view-plan" class="sheet-view is-active">
+        <div class="route-card">
+          <button type="button" class="airport-slot" id="btn-select-origin" aria-label="Kalkış havalimanını değiştir">
+            <span class="slot-label">KALKIŞ</span>
+            <span class="slot-code" id="origin-code">IST</span>
+            <span class="slot-city" id="origin-city">İstanbul</span>
+          </button>
+
+          <div class="route-connector">
+            <div class="connector-line" aria-hidden="true">
+              <span class="connector-dot"></span>
+              <span class="connector-dash"></span>
+              <svg class="connector-plane" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+              </svg>
+              <span class="connector-dash"></span>
+              <span class="connector-dot connector-dot-dest"></span>
+            </div>
+            <button type="button" class="swap-btn" id="btn-swap-route" title="Kalkış ve varışı değiştir" aria-label="Kalkış ve varışı değiştir">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9"/>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                <polyline points="7 23 3 19 7 15"/>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+              </svg>
+            </button>
+          </div>
+
+          <button type="button" class="airport-slot airport-slot-right" id="btn-select-dest" aria-label="Varış havalimanını değiştir">
+            <span class="slot-label">VARIŞ</span>
+            <span class="slot-code" id="dest-code">HND</span>
+            <span class="slot-city" id="dest-city">Tokyo</span>
+          </button>
+        </div>
+
+        <div class="meta-strip">
+          <div class="meta-item">
+            <span class="meta-label">Mesafe</span>
+            <strong class="meta-value" id="meta-distance">8.955 km</strong>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Gerçek Uçuş</span>
+            <strong class="meta-value" id="meta-real-time">11s 10dk</strong>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Baş Açısı</span>
+            <strong class="meta-value" id="meta-heading">057°</strong>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <div class="control-header">
+            <label for="duration-slider" class="block-label">Odaklanma Süresi</label>
+            <div class="duration-header-right">
+              <button type="button" class="link-chip" id="btn-match-real-time">Gerçek süre</button>
+              <strong class="duration-readout" id="duration-display">45 dk</strong>
+            </div>
+          </div>
+
+          <div class="chip-row" id="duration-presets" role="group" aria-label="Hazır süreler">
+            <button type="button" class="chip" data-minutes="25">25 dk</button>
+            <button type="button" class="chip is-selected" data-minutes="45">45 dk</button>
+            <button type="button" class="chip" data-minutes="60">60 dk</button>
+            <button type="button" class="chip" data-minutes="90">90 dk</button>
+            <button type="button" class="chip" data-minutes="120">120 dk</button>
+          </div>
+
+          <input type="range" id="duration-slider" class="range-slider" min="5" max="360" step="5" value="45" />
+          <div class="range-scale" aria-hidden="true">
+            <span>5 dk</span>
+            <span>180 dk</span>
+            <span>360 dk</span>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <div class="control-header">
+            <span class="block-label">Odak Etiketi</span>
+            <button type="button" class="seat-picker-btn" id="btn-cycle-seat" title="Koltuk değiştir" aria-label="Koltuk seç">
+              Koltuk <strong id="seat-display">12A</strong>
+            </button>
+          </div>
+          <div class="chip-row chip-row-wrap" id="tag-selector" role="group" aria-label="Odaklanma kategorisi">
+            <button type="button" class="chip is-selected" data-tag="Derin Çalışma">Derin Çalışma</button>
+            <button type="button" class="chip" data-tag="Kodlama">Kodlama</button>
+            <button type="button" class="chip" data-tag="Ders">Ders</button>
+            <button type="button" class="chip" data-tag="Okuma">Okuma</button>
+            <button type="button" class="chip" data-tag="Tasarım">Tasarım</button>
+            <button type="button" class="chip" data-tag="Yazım">Yazım</button>
+          </div>
+        </div>
+
+        <div class="cta-stack">
+          <button type="button" class="primary-btn" id="btn-start-flight">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+            </svg>
+            <span>Biniş Kartı &amp; Uçuşu Başlat</span>
+          </button>
+
+          <button type="button" class="secondary-btn" id="btn-open-maps-plan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/>
+              <line x1="8" y1="2" x2="8" y2="18"/>
+              <line x1="16" y1="6" x2="16" y2="22"/>
+            </svg>
+            <span>Telefon Haritasında Aç</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. GÖRÜNÜM: CANLI UÇUŞ (FLIGHTY STYLE) -->
+      <div id="view-inflight" class="sheet-view" hidden>
+        <div class="live-header">
+          <div class="live-id-group">
+            <strong class="live-callsign" id="live-callsign">FF-482</strong>
+            <span class="live-meta-badge" id="live-seat">12A</span>
+            <span class="live-meta-badge live-meta-tag" id="live-tag">Derin Çalışma</span>
+          </div>
+          <span class="phase-pill" id="live-phase">SEYİR</span>
+        </div>
+
+        <div class="live-timer-card">
+          <div class="live-timer-main">
+            <span class="live-timer-label">KALAN SÜRE</span>
+            <strong class="live-timer" id="live-timer">45:00</strong>
+          </div>
+          <div class="live-eta-box">
+            <span class="live-timer-label">TAHMİNİ İNİŞ</span>
+            <strong class="live-eta" id="live-eta">--:--</strong>
+          </div>
+        </div>
+
+        <div class="live-route-strip">
+          <div class="live-endpoint">
+            <strong id="live-origin-code">IST</strong>
+            <span id="live-origin-city">İstanbul</span>
+          </div>
+
+          <div class="live-progress-wrap">
+            <div class="live-progress-track">
+              <div class="live-progress-fill" id="live-progress-fill"></div>
+              <div class="live-progress-plane" id="live-progress-plane" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+                </svg>
+              </div>
+            </div>
+            <div class="live-progress-meta">
+              <span id="live-elapsed">0 dk geçti</span>
+              <span id="live-percent">0%</span>
+            </div>
+          </div>
+
+          <div class="live-endpoint live-endpoint-right">
+            <strong id="live-dest-code">HND</strong>
+            <span id="live-dest-city">Tokyo</span>
+          </div>
+        </div>
+
+        <div class="telemetry-grid">
+          <div class="telemetry-card">
+            <span class="telemetry-label">Kalan Mesafe</span>
+            <strong class="telemetry-value" id="tel-dist-rem">-- km</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">İrtifa</span>
+            <strong class="telemetry-value" id="tel-altitude">36.000 ft</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">Hız</span>
+            <strong class="telemetry-value" id="tel-speed">905 km/s</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">Baş Açısı</span>
+            <strong class="telemetry-value" id="tel-heading">057°</strong>
+          </div>
+        </div>
+
+        <div class="audio-inline-card">
+          <div class="audio-inline-top">
+            <span class="block-label">Kabin Ortam Sesi</span>
+            <input type="range" id="live-volume-slider" class="range-slider range-slider-compact" min="0" max="100" value="45" aria-label="Kabin ses seviyesi" />
+          </div>
+          <div class="chip-row" id="live-sound-presets" role="group" aria-label="Ortam sesi seçimi">
+            <button type="button" class="chip is-selected" data-sound="off">Sessiz</button>
+            <button type="button" class="chip" data-sound="cabin">Kabin</button>
+            <button type="button" class="chip" data-sound="rain">Yağmur</button>
+            <button type="button" class="chip" data-sound="wind">Gece Rüzgarı</button>
+          </div>
+        </div>
+
+        <div class="live-controls">
+          <button type="button" class="control-btn control-btn-primary" id="btn-pause-flight">
+            <span id="pause-btn-label">Duraklat</span>
+          </button>
+          <button type="button" class="control-btn" id="btn-follow-plane" aria-pressed="true">Takip: Açık</button>
+          <button type="button" class="control-btn" id="btn-open-maps-live">Harita</button>
+          <button type="button" class="control-btn control-btn-danger" id="btn-abort-flight">Bitir</button>
+        </div>
+      </div>
+
+      <!-- 3. GÖRÜNÜM: PASAPORT & UÇUŞ GÜNLÜĞÜ -->
+      <div id="view-log" class="sheet-view" hidden>
+        <div class="section-heading">
+          <h2>Pasaport &amp; Uçuş Günlüğü</h2>
+          <p class="section-sub">Tamamladığın odak uçuşları ve ülke mühürlerin</p>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Uçuş</span>
+            <strong class="stat-value" id="stat-flights">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Odak</span>
+            <strong class="stat-value" id="stat-hours">0s</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Mesafe</span>
+            <strong class="stat-value" id="stat-distance">0 km</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Seri</span>
+            <strong class="stat-value" id="stat-streak">0 gün</strong>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <div class="control-header">
+            <span class="block-label">Ziyaret Edilen Ülkeler &amp; Mühürler</span>
+            <span class="count-badge" id="stamp-count">0</span>
+          </div>
+          <div id="passport-stamps" class="stamps-grid">
+            <p class="empty-hint">İlk uçuşunu tamamladığında pasaport mühürlerin burada belirecek.</p>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <div class="control-header">
+            <span class="block-label">Uçuş Geçmişi</span>
+            <div class="inline-actions">
+              <button type="button" class="link-chip" id="btn-export-log">Dışa Aktar</button>
+              <button type="button" class="link-chip" id="btn-import-log">İçe Aktar</button>
+              <button type="button" class="link-chip link-chip-danger" id="btn-clear-log">Temizle</button>
+            </div>
+          </div>
+          <input type="file" id="import-file-input" accept="application/json" hidden />
+          <div id="flight-history-list" class="history-list">
+            <p class="empty-hint">Henüz kaydedilmiş bir uçuş yok.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. GÖRÜNÜM: AYARLAR -->
+      <div id="view-settings" class="sheet-view" hidden>
+        <div class="section-heading">
+          <h2>Kokpit Ayarları</h2>
+          <p class="section-sub">Harita, ses, birim ve cihaz entegrasyonları</p>
+        </div>
+
+        <div class="settings-list">
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Mesafe Birimi</strong>
+              <span>Harita ve uçuş telemetrisi</span>
+            </div>
+            <div class="segmented" id="unit-toggle" role="group" aria-label="Mesafe birimi">
+              <button type="button" class="seg-btn is-selected" data-unit="km">km</button>
+              <button type="button" class="seg-btn" data-unit="mi">mil</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Varsayılan Harita</strong>
+              <span>Katman stili</span>
+            </div>
+            <select id="setting-map-layer" class="setting-select" aria-label="Varsayılan harita katmanı">
+              <option value="dark">Koyu Radar</option>
+              <option value="satellite">Uydu</option>
+              <option value="light">Açık Sokak</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Telefon Harita Uygulaması</strong>
+              <span>Dış bağlantı tercihi</span>
+            </div>
+            <select id="setting-map-app" class="setting-select" aria-label="Telefon harita uygulaması tercihi">
+              <option value="ask">Her zaman sor</option>
+              <option value="google">Google Maps</option>
+              <option value="apple">Apple Maps</option>
+              <option value="geo">Cihaz Varsayılanı</option>
+            </select>
+          </div>
+
+          <label class="setting-row setting-toggle">
+            <div class="setting-info">
+              <strong>Anons Zili</strong>
+              <span>Kalkış, alçalma ve inişte kabin zili</span>
+            </div>
+            <input type="checkbox" id="setting-chime" class="switch-input" checked />
+          </label>
+
+          <label class="setting-row setting-toggle">
+            <div class="setting-info">
+              <strong>Ekranı Açık Tut</strong>
+              <span>Uçuş sırasında otomatik kilitlemeyi önler</span>
+            </div>
+            <input type="checkbox" id="setting-wakelock" class="switch-input" checked />
+          </label>
+
+          <label class="setting-row setting-toggle">
+            <div class="setting-info">
+              <strong>Uçağı Otomatik Takip Et</strong>
+              <span>Canlı uçuşta kamera uçağı merkezler</span>
+            </div>
+            <input type="checkbox" id="setting-autofollow" class="switch-input" checked />
+          </label>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>İniş Bildirimleri</strong>
+              <span>Süre bittiğinde sistem bildirimi al</span>
+            </div>
+            <button type="button" class="pill-btn" id="btn-enable-notif">İzin Ver</button>
+          </div>
+
+          <div class="setting-row" id="row-install-pwa">
+            <div class="setting-info">
+              <strong>Ana Ekrana Ekle</strong>
+              <span id="install-hint">Uygulama olarak cihazına kur</span>
+            </div>
+            <button type="button" class="pill-btn pill-btn-accent" id="btn-install-pwa">Yükle</button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Çevrimdışı Önbellek</strong>
+              <span>Güncelleme görünmüyorsa yenile</span>
+            </div>
+            <button type="button" class="pill-btn pill-btn-ghost" id="btn-reset-cache">Yenile</button>
+          </div>
+        </div>
+
+        <p class="settings-footer">Focus Flight PWA • Sürüm 1.0 • Tüm veriler cihazında saklanır.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Alt Sekme Çubuğu -->
+  <nav id="tab-bar" class="tab-bar" aria-label="Ana sekmeler">
+    <button type="button" class="tab-btn is-active" data-tab="plan" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>
+      </svg>
+      <span>Uçuş</span>
+    </button>
+
+    <button type="button" class="tab-btn" data-tab="log">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="2" width="16" height="20" rx="2"/>
+        <circle cx="12" cy="10" r="3"/>
+        <line x1="8" y1="17" x2="16" y2="17"/>
+      </svg>
+      <span>Pasaport</span>
+    </button>
+
+    <button type="button" class="tab-btn" data-tab="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+      <span>Ayarlar</span>
+    </button>
+  </nav>
+
+  <!-- MODAL 1: HAVALİMANI ARAMA & SEÇİM -->
+  <div id="modal-airport" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="airport-modal-title" hidden>
+    <div class="modal-sheet modal-sheet-tall">
+      <div class="modal-header">
+        <h3 id="airport-modal-title">Havalimanı Seç</h3>
+        <button type="button" class="icon-btn icon-btn-subtle" data-close-modal="modal-airport" aria-label="Kapat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input type="search" id="airport-search-input" placeholder="IATA kodu, şehir veya ülke ara..." autocomplete="off" />
+      </div>
+
+      <div class="modal-quick-actions">
+        <button type="button" class="pill-btn" id="btn-modal-gps">Konumumu Kullan</button>
+        <button type="button" class="pill-btn" id="btn-modal-pin">Haritadan Seç</button>
+      </div>
+
+      <div class="chip-row chip-row-scroll" id="airport-region-filters" role="group" aria-label="Kıta filtresi">
+        <button type="button" class="chip is-selected" data-region="ALL">Tümü</button>
+        <button type="button" class="chip" data-region="EU">Avrupa</button>
+        <button type="button" class="chip" data-region="AS">Asya</button>
+        <button type="button" class="chip" data-region="NA">K. Amerika</button>
+        <button type="button" class="chip" data-region="SA">G. Amerika</button>
+        <button type="button" class="chip" data-region="AF">Afrika</button>
+        <button type="button" class="chip" data-region="OC">Okyanusya</button>
+      </div>
+
+      <div id="airport-list" class="airport-list" role="listbox" aria-label="Havalimanı sonuçları"></div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: BİNİŞ KARTI (BOARDING PASS) -->
+  <div id="modal-boarding" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="boarding-title" hidden>
+    <div class="modal-sheet boarding-card">
+      <div class="boarding-top">
+        <div class="boarding-brand">
+          <span class="boarding-logo-dot" aria-hidden="true"></span>
+          <h3 id="boarding-title">FOCUS FLIGHT • BİNİŞ KARTI</h3>
+        </div>
+        <span class="boarding-flight-no" id="bp-callsign">FF-482</span>
+      </div>
+
+      <div class="boarding-route">
+        <div class="bp-point">
+          <span class="bp-label">KALKIŞ</span>
+          <strong class="bp-code" id="bp-origin-code">IST</strong>
+          <span class="bp-city" id="bp-origin-city">İstanbul</span>
+        </div>
+        <div class="bp-plane" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+          </svg>
+        </div>
+        <div class="bp-point bp-point-right">
+          <span class="bp-label">VARIŞ</span>
+          <strong class="bp-code" id="bp-dest-code">HND</strong>
+          <span class="bp-city" id="bp-dest-city">Tokyo</span>
+        </div>
+      </div>
+
+      <div class="boarding-tear" aria-hidden="true">
+        <span class="tear-notch tear-left"></span>
+        <span class="tear-line"></span>
+        <span class="tear-notch tear-right"></span>
+      </div>
+
+      <div class="boarding-details">
+        <div>
+          <span class="bp-label">TARİH</span>
+          <strong id="bp-date">--</strong>
+        </div>
+        <div>
+          <span class="bp-label">SÜRE</span>
+          <strong id="bp-duration">45 dk</strong>
+        </div>
+        <div>
+          <span class="bp-label">KOLTUK</span>
+          <strong id="bp-seat">12A</strong>
+        </div>
+        <div>
+          <span class="bp-label">KAPI</span>
+          <strong id="bp-gate">G07</strong>
+        </div>
+        <div>
+          <span class="bp-label">MESAFE</span>
+          <strong id="bp-distance">-- km</strong>
+        </div>
+        <div>
+          <span class="bp-label">ODAK</span>
+          <strong id="bp-tag">Derin Çalışma</strong>
+        </div>
+      </div>
+
+      <div class="boarding-barcode" aria-hidden="true"></div>
+
+      <div class="modal-cta-row">
+        <button type="button" class="secondary-btn" data-close-modal="modal-boarding">Düzenle</button>
+        <button type="button" class="primary-btn" id="btn-confirm-takeoff">Kalkışı Başlat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: İNİŞ & PASAPORT MÜHRÜ -->
+  <div id="modal-arrival" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="arrival-title" hidden>
+    <div class="modal-sheet arrival-card">
+      <div class="stamp-badge" id="arrival-stamp">
+        <span class="stamp-kicker">GİRİŞ MÜHRÜ</span>
+        <strong class="stamp-code" id="arrival-stamp-code">HND</strong>
+        <span class="stamp-date" id="arrival-stamp-date">--</span>
+      </div>
+
+      <h3 id="arrival-title" class="arrival-heading">Tebrikler, Güvenli İniş!</h3>
+      <p class="arrival-sub" id="arrival-route-text">IST → HND odak uçuşun tamamlandı.</p>
+
+      <div class="arrival-metrics">
+        <div>
+          <span>Süre</span>
+          <strong id="arrival-duration">45 dk</strong>
+        </div>
+        <div>
+          <span>Mesafe</span>
+          <strong id="arrival-distance">-- km</strong>
+        </div>
+        <div>
+          <span>Etiket</span>
+          <strong id="arrival-tag">Derin Çalışma</strong>
+        </div>
+      </div>
+
+      <label for="arrival-note" class="block-label arrival-note-label">Uçuş Notu (isteğe bağlı)</label>
+      <textarea id="arrival-note" class="arrival-note" rows="2" placeholder="Bu odaklanma seansında neler tamamladın?"></textarea>
+
+      <div class="modal-cta-row">
+        <button type="button" class="secondary-btn" id="btn-arrival-maps">Haritada Keşfet</button>
+        <button type="button" class="primary-btn" id="btn-arrival-close">Günlüğe Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: TELEFON HARİTASINDA AÇ -->
+  <div id="modal-maps" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="maps-modal-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 id="maps-modal-title">Telefon Haritasında Aç</h3>
+          <p class="modal-sub" id="maps-modal-subtitle">Seçili konum veya rota</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-subtle" data-close-modal="modal-maps" aria-label="Kapat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="maps-action-list">
+        <a id="link-google-maps" class="map-provider-btn" href="#" target="_blank" rel="noopener noreferrer">
+          <strong>Google Maps</strong>
+          <span>Rotayı veya konumu aç</span>
+        </a>
+        <a id="link-apple-maps" class="map-provider-btn" href="#" target="_blank" rel="noopener noreferrer">
+          <strong>Apple Maps</strong>
+          <span>iPhone / iPad yerel haritası</span>
+        </a>
+        <a id="link-geo-maps" class="map-provider-btn" href="#">
+          <strong>Cihaz Harita Uygulaması</strong>
+          <span>Varsayılan sistem haritası (geo:)</span>
+        </a>
+        <button type="button" class="map-provider-btn" id="btn-copy-coords">
+          <strong>Koordinatları Kopyala</strong>
+          <span id="copy-coords-preview">--</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: UÇUŞU BİTİRME ONAYI -->
+  <div id="modal-abort" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="abort-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="abort-title">Uçuşu Sonlandır</h3>
+      </div>
+      <p class="modal-body-text">
+        Aktif odak uçuşunu erken bitirmek üzeresin. Geçen süreyi günlüğe erken iniş olarak kaydetmek ister misin?
+      </p>
+      <div class="modal-cta-stack">
+        <button type="button" class="primary-btn" id="btn-abort-resume">Uçuşa Devam Et</button>
+        <button type="button" class="secondary-btn" id="btn-abort-save">Erken İniş Olarak Kaydet</button>
+        <button type="button" class="danger-btn" id="btn-abort-discard">Kaydetmeden İptal Et</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bildirim Toast Alanı -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

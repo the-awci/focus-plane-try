@@ -1,0 +1,65 @@
+{
+  "id": "./",
+  "name": "Focus Flight — Odak Uçuşu",
+  "short_name": "FocusFlight",
+  "description": "Tüm dünya haritası üzerinde gerçek büyük daire rotalarında uçarak odaklanmanızı sağlayan havacılık temalı PWA zamanlayıcı.",
+  "lang": "tr",
+  "dir": "ltr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "portrait-primary",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "categories": [
+    "productivity",
+    "utilities",
+    "lifestyle"
+  ],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Yeni Uçuş Planla",
+      "short_name": "Yeni Uçuş",
+      "description": "Hemen kalkış ve varış seçerek odak uçuşunu başlat",
+      "url": "./index.html?action=new",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "Uçuş Günlüğü",
+      "short_name": "Pasaport",
+      "description": "Tamamlanan uçuşlarını, saatlerini ve mühürlerini gör",
+      "url": "./index.html?tab=log",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    }
+  ]
+}
