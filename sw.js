@@ -1,210 +1,186 @@
 /* ==========================================================================
-   Focus Flight PWA — Service Worker (sw.js)
-   Çevrimdışı çalışma, harita döşeme önbelleği ve iniş bildirimi yönetimi
+   Focus Flight PWA v2 — Servis Çalışanı (sw.js)
+   - Çevrimdışı uygulama kabuğu (Network-First + önbellek yedeği)
+   - Kısayol URL (?tab=log / ?action=new) ve GitHub Pages alt yol uyumlu
+   - Sınırlı harita karosu ve CDN önbelleği (OurAirports CSV hariç)
+   - İniş bildirimi tıklama yönetimi & anında sürüm geçişi
    ========================================================================== */
 
 'use strict';
 
-const CACHE_VERSION = 'v1.0.1';
-const SHELL_CACHE = 'focus-flight-shell-' + CACHE_VERSION;
-const RUNTIME_CACHE = 'focus-flight-runtime-' + CACHE_VERSION;
-const TILE_CACHE = 'focus-flight-tiles-' + CACHE_VERSION;
+const SHELL_CACHE = 'focus-flight-shell-v2';
+const RUNTIME_CACHE = 'focus-flight-runtime-v2';
+const TILE_CACHE = 'focus-flight-tiles-v2';
 const ACTIVE_CACHES = [SHELL_CACHE, RUNTIME_CACHE, TILE_CACHE];
 
 const MAX_TILE_ENTRIES = 220;
-const MAX_RUNTIME_ENTRIES = 40;
-let tileWriteCounter = 0;
+const MAX_RUNTIME_ENTRIES = 60;
 
-// Uygulama kabuğunun yerel dosyaları (GitHub Pages alt dizini uyumlu)
+// GitHub Pages alt yolları için göreli (./) adresler
 const CORE_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './airports.js',
   './app.js',
-  './manifest.json',
+  './manifest.webmanifest',
   './icon.svg'
 ];
 
-// Harici harita kütüphanesi (yüklenemese bile çekirdek kurulumu engellemez)
-const CDN_ASSETS = [
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+// Harita karosu ve statik CDN alan adları
+const TILE_HOSTS = [
+  'tile.openstreetmap.org',
+  'server.arcgisonline.com',
+  'tile.opentopomap.org'
 ];
 
-function isTileHost(hostname) {
-  return (
-    hostname === 'tile.openstreetmap.org' ||
-    hostname.endsWith('.tile.openstreetmap.org') ||
-    hostname === 'server.arcgisonline.com'
-  );
+const CDN_HOSTS = [
+  'unpkg.com',
+  'cdn.jsdelivr.net',
+  'cdnjs.cloudflare.com',
+  'fonts.googleapis.com',
+  'fonts.gstatic.com'
+];
+
+// Küresel havalimanı verisi IndexedDB'ye yazıldığı için doğrudan ağdan çekilir
+const BYPASS_HOSTS = [
+  'davidmegginson.github.io',
+  'raw.githubusercontent.com'
+];
+
+function isHostMatch(hostname, list) {
+  return list.some((h) => hostname === h || hostname.endsWith('.' + h));
 }
 
-function isCdnHost(hostname) {
-  return hostname === 'unpkg.com';
-}
-
-function isSameAppScope(url) {
-  return url.origin === self.location.origin && url.href.startsWith(self.registration.scope);
-}
-
-function isCacheableResponse(response) {
-  return Boolean(response && (response.ok || response.type === 'opaque'));
-}
-
-async function trimCache(cacheName, maxEntries) {
+async function trimCache(cacheName, maxItems) {
   try {
     const cache = await caches.open(cacheName);
     const keys = await cache.keys();
-    if (keys.length <= maxEntries) return;
-    const excess = keys.length - maxEntries;
-    for (let i = 0; i < excess; i += 1) {
-      await cache.delete(keys[i]);
+    if (keys.length > maxItems) {
+      const removeCount = keys.length - maxItems;
+      for (let i = 0; i < removeCount; i += 1) {
+        await cache.delete(keys[i]);
+      }
     }
   } catch (err) {
-    // Eşzamanlı temizleme veya kota hataları sessizce geçilir
+    // Depolama kotası veya geçici hata sessizce yoksayılır
   }
 }
 
-/* --------------------------------------------------------------------------
-   Kurulum (Install)
-   -------------------------------------------------------------------------- */
+async function cacheCoreAssets() {
+  const cache = await caches.open(SHELL_CACHE);
+  await Promise.allSettled(
+    CORE_ASSETS.map(async (assetUrl) => {
+      try {
+        const res = await fetch(assetUrl, { cache: 'reload' });
+        if (res && res.ok) {
+          await cache.put(assetUrl, res);
+        }
+      } catch (err) {
+        // Eksik veya geçici erişilemeyen dosya kurulumu durdurmasın
+      }
+    })
+  );
+}
 
-self.addEventListener('install', function (event) {
+/* ------------------------------------------------------------------------
+   Kurulum & Etkinleştirme
+   ------------------------------------------------------------------------ */
+
+self.addEventListener('install', (event) => {
   event.waitUntil(
-    (async function () {
-      const shellCache = await caches.open(SHELL_CACHE);
-      const coreRequests = CORE_ASSETS.map(function (asset) {
-        return new Request(asset, { cache: 'reload' });
-      });
-      await shellCache.addAll(coreRequests);
-
-      const runtimeCache = await caches.open(RUNTIME_CACHE);
-      await Promise.allSettled(
-        CDN_ASSETS.map(async function (url) {
-          const req = new Request(url, { mode: 'cors', credentials: 'omit' });
-          const res = await fetch(req);
-          if (isCacheableResponse(res)) {
-            await runtimeCache.put(req, res);
-          }
-        })
-      );
-
-      await self.skipWaiting();
-    })()
+    cacheCoreAssets().then(() => self.skipWaiting())
   );
 });
 
-/* --------------------------------------------------------------------------
-   Etkinleştirme (Activate) — Eski Sürümleri Temizle
-   -------------------------------------------------------------------------- */
-
-self.addEventListener('activate', function (event) {
+self.addEventListener('activate', (event) => {
   event.waitUntil(
-    (async function () {
-      const keys = await caches.keys();
-      await Promise.all(
-        keys.map(function (key) {
-          // Yalnızca bu uygulamaya ait eski önbellekleri sil
-          if (key.startsWith('focus-flight-') && ACTIVE_CACHES.indexOf(key) === -1) {
-            return caches.delete(key);
-          }
-          return Promise.resolve(false);
-        })
-      );
-      await self.clients.claim();
-    })()
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys.map((key) => {
+            if (key.startsWith('focus-flight-') && !ACTIVE_CACHES.includes(key)) {
+              return caches.delete(key);
+            }
+            return Promise.resolve(false);
+          })
+        )
+      )
+      .then(() => self.clients.claim())
   );
 });
 
-/* --------------------------------------------------------------------------
-   İstek Stratejileri (Fetch)
-   -------------------------------------------------------------------------- */
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
-async function handleNavigationRequest(request) {
-  const shellCache = await caches.open(SHELL_CACHE);
+/* ------------------------------------------------------------------------
+   İstek Yönlendirme (Fetch Stratejileri)
+   ------------------------------------------------------------------------ */
+
+async function networkFirstNavigation(request) {
+  const cache = await caches.open(SHELL_CACHE);
   try {
-    const networkResponse = await fetch(request);
-    if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
-      await shellCache.put('./index.html', networkResponse.clone());
+    const response = await fetch(request);
+    if (response && response.ok && response.type === 'basic') {
+      cache.put('./index.html', response.clone()).catch(() => {});
     }
-    return networkResponse;
+    return response;
   } catch (err) {
-    // Kısayol sorgu parametreleri (?tab=log, ?action=new) çevrimdışı olsa da açılsın
-    const cachedIndex = await shellCache.match('./index.html', { ignoreSearch: true });
-    if (cachedIndex) return cachedIndex;
-    const cachedRoot = await shellCache.match('./', { ignoreSearch: true });
-    if (cachedRoot) return cachedRoot;
-    return new Response('Çevrimdışı: Uygulama dosyaları henüz önbelleğe alınmadı.', {
-      status: 503,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-    });
+    return (
+      (await cache.match('./index.html')) ||
+      (await cache.match('./')) ||
+      (await caches.match(request, { ignoreSearch: true })) ||
+      new Response('Çevrimdışı: Uygulama dosyaları henüz önbelleğe alınamadı.', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      })
+    );
   }
 }
 
-async function handleSameOriginAsset(request, event) {
-  const shellCache = await caches.open(SHELL_CACHE);
-  const cached = (await shellCache.match(request)) || (await shellCache.match(request, { ignoreSearch: true }));
+async function networkFirstShell(request) {
+  const cache = await caches.open(SHELL_CACHE);
+  try {
+    const response = await fetch(request);
+    if (response && response.ok && response.type === 'basic') {
+      cache.put(request, response.clone()).catch(() => {});
+    }
+    return response;
+  } catch (err) {
+    const cached = await cache.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    return Response.error();
+  }
+}
 
+function staleWhileRevalidate(event, request, cacheName, maxEntries, allowOpaque) {
   const networkPromise = fetch(request)
-    .then(async function (response) {
-      if (response && response.ok && response.type === 'basic') {
-        await shellCache.put(request, response.clone());
+    .then(async (response) => {
+      const canCache = response && (response.ok || (allowOpaque && response.type === 'opaque'));
+      if (canCache) {
+        const cache = await caches.open(cacheName);
+        await cache.put(request, response.clone());
+        await trimCache(cacheName, maxEntries);
       }
       return response;
     })
-    .catch(function () {
-      return null;
+    .catch(() => null);
+
+  event.waitUntil(networkPromise);
+
+  return caches.open(cacheName)
+    .then((cache) => cache.match(request))
+    .then(async (cached) => {
+      if (cached) return cached;
+      const fresh = await networkPromise;
+      return fresh || Response.error();
     });
-
-  if (cached) {
-    event.waitUntil(networkPromise);
-    return cached;
-  }
-
-  const networkResponse = await networkPromise;
-  if (networkResponse) return networkResponse;
-  return new Response('', { status: 504, statusText: 'Offline' });
 }
 
-async function handleTileRequest(request, event) {
-  const tileCache = await caches.open(TILE_CACHE);
-  const cached = await tileCache.match(request);
-  if (cached) return cached;
-
-  try {
-    const networkResponse = await fetch(request);
-    if (isCacheableResponse(networkResponse)) {
-      await tileCache.put(request, networkResponse.clone());
-      tileWriteCounter = (tileWriteCounter + 1) % 12;
-      if (tileWriteCounter === 0) {
-        event.waitUntil(trimCache(TILE_CACHE, MAX_TILE_ENTRIES));
-      }
-    }
-    return networkResponse;
-  } catch (err) {
-    return new Response('', { status: 504, statusText: 'Tile Offline' });
-  }
-}
-
-async function handleCdnRequest(request, event) {
-  const runtimeCache = await caches.open(RUNTIME_CACHE);
-  const cached = await runtimeCache.match(request);
-  if (cached) return cached;
-
-  try {
-    const networkResponse = await fetch(request);
-    if (isCacheableResponse(networkResponse)) {
-      await runtimeCache.put(request, networkResponse.clone());
-      event.waitUntil(trimCache(RUNTIME_CACHE, MAX_RUNTIME_ENTRIES));
-    }
-    return networkResponse;
-  } catch (err) {
-    return new Response('', { status: 504, statusText: 'CDN Offline' });
-  }
-}
-
-self.addEventListener('fetch', function (event) {
+self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
 
@@ -216,57 +192,51 @@ self.addEventListener('fetch', function (event) {
   }
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (isHostMatch(url.hostname, BYPASS_HOSTS)) return;
 
-  if (request.mode === 'navigate' && isSameAppScope(url)) {
-    event.respondWith(handleNavigationRequest(request));
+  // Sayfa gezintileri (kısayol parametreleri dahil)
+  if (request.mode === 'navigate') {
+    event.respondWith(networkFirstNavigation(request));
     return;
   }
 
-  if (isSameAppScope(url)) {
-    event.respondWith(handleSameOriginAsset(request, event));
+  // Aynı kaynak (uygulama kabuğu dosyaları)
+  if (url.origin === self.location.origin) {
+    event.respondWith(networkFirstShell(request));
     return;
   }
 
-  if (isTileHost(url.hostname)) {
-    event.respondWith(handleTileRequest(request, event));
+  // Harita karoları (sınırlı önbellek, opak yanıt destekli)
+  if (isHostMatch(url.hostname, TILE_HOSTS)) {
+    event.respondWith(staleWhileRevalidate(event, request, TILE_CACHE, MAX_TILE_ENTRIES, true));
     return;
   }
 
-  if (isCdnHost(url.hostname)) {
-    event.respondWith(handleCdnRequest(request, event));
+  // Leaflet / yazı tipi gibi CDN varlıkları
+  if (isHostMatch(url.hostname, CDN_HOSTS)) {
+    event.respondWith(staleWhileRevalidate(event, request, RUNTIME_CACHE, MAX_RUNTIME_ENTRIES, true));
   }
 });
 
-/* --------------------------------------------------------------------------
-   Bildirime Dokunma & Güncelleme Mesajları
-   -------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------
+   Bildirim Tıklama Yönetimi
+   ------------------------------------------------------------------------ */
 
-self.addEventListener('notificationclick', function (event) {
+self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(
-    (async function () {
-      const windowClients = await self.clients.matchAll({
-        type: 'window',
-        includeUncontrolled: true
-      });
+  const scopeUrl = self.registration.scope || './';
 
-      for (let i = 0; i < windowClients.length; i += 1) {
-        const client = windowClients[i];
-        if (client.url.startsWith(self.registration.scope) && 'focus' in client) {
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(scopeUrl) && 'focus' in client) {
           return client.focus();
         }
       }
-
       if (self.clients.openWindow) {
-        return self.clients.openWindow(self.registration.scope);
+        return self.clients.openWindow(scopeUrl);
       }
       return undefined;
-    })()
+    })
   );
-});
-
-self.addEventListener('message', function (event) {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
-  }
 });
