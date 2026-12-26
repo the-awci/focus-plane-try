@@ -1,22 +1,23 @@
 /* ==========================================================================
-   Focus Flight PWA v2 — Servis Çalışanı (sw.js)
-   - Çevrimdışı uygulama kabuğu (Network-First + önbellek yedeği)
-   - Kısayol URL (?tab=log / ?action=new) ve GitHub Pages alt yol uyumlu
-   - Sınırlı harita karosu ve CDN önbelleği (OurAirports CSV hariç)
-   - İniş bildirimi tıklama yönetimi & anında sürüm geçişi
+   Focus Flight PWA v3 — Servis Çalışanı (sw.js)
+   - Eski focus-flight-*-v1/v2 önbelleklerini otomatik temizler
+   - Çevrimdışı uygulama kabuğu (Network-First + cache: 'reload' kurulum)
+   - Tüm harita katmanları (Esri, OSM, CARTO, OpenTopoMap) sınırlı önbellek
+   - OurAirports CSV indirmeleri IndexedDB v2'ye yazıldığı için SW'den muaf
+   - Bildirim tıklama & anında v3 sürüm geçişi
    ========================================================================== */
 
 'use strict';
 
-const SHELL_CACHE = 'focus-flight-shell-v2';
-const RUNTIME_CACHE = 'focus-flight-runtime-v2';
-const TILE_CACHE = 'focus-flight-tiles-v2';
+const SHELL_CACHE = 'focus-flight-shell-v3';
+const RUNTIME_CACHE = 'focus-flight-runtime-v3';
+const TILE_CACHE = 'focus-flight-tiles-v3';
 const ACTIVE_CACHES = [SHELL_CACHE, RUNTIME_CACHE, TILE_CACHE];
 
-const MAX_TILE_ENTRIES = 220;
+const MAX_TILE_ENTRIES = 260;
 const MAX_RUNTIME_ENTRIES = 60;
 
-// GitHub Pages alt yolları için göreli (./) adresler
+// GitHub Pages alt yolları için göreli (./) çekirdek dosyalar
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -27,10 +28,11 @@ const CORE_ASSETS = [
   './icon.svg'
 ];
 
-// Harita karosu ve statik CDN alan adları
+// app.js içindeki LAYER_DEFS ile birebir uyumlu harita karo sunucuları
 const TILE_HOSTS = [
-  'tile.openstreetmap.org',
   'server.arcgisonline.com',
+  'tile.openstreetmap.org',
+  'basemaps.cartocdn.com',
   'tile.opentopomap.org'
 ];
 
@@ -42,7 +44,7 @@ const CDN_HOSTS = [
   'fonts.gstatic.com'
 ];
 
-// Küresel havalimanı verisi IndexedDB'ye yazıldığı için doğrudan ağdan çekilir
+// Küresel açık havalimanı CSV verisi doğrudan ağdan çekilir
 const BYPASS_HOSTS = [
   'davidmegginson.github.io',
   'raw.githubusercontent.com'
