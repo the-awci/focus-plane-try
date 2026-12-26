@@ -1,10 +1,12 @@
 /* ==========================================================================
-   Focus Flight PWA v3 — Ana Uygulama Motoru (app.js)
-   - Referans uyumlu tam ekran harita, beyaz küre & kavisli zaman kadranı
-   - Kilitli kalkış noktası: İniş yaptığın yer bir sonraki kalkış noktan olur
-   - Minimum süre yok: 800 km/sa sabit ortalama hız ile saniye hassasiyeti
-   - Takip modunda Çok Yakın (zoom 11) seçeneği + Keşif Sisi + Kabin Sesi
-   - Ayarlar'da Yolculuğu Sıfırla ve Her Şeyi Sıfırla
+   Odak Uçuşu PWA v4 — Ana Uygulama Motoru (app.js)
+   - Sabit hız: 500 km/sa (minimum süre yok, saniye hassasiyeti)
+   - Zoom kademeleri (+3): Çok Yakın 14 / Yakın 12 / Orta 10 / Geniş 8
+   - Akıcı harita & siyah-karesiz Uçak Yönü modu (invalidateSize tek sefer)
+   - Parmakla sürüklenebilir alt panel + Tam ekran Mola katmanı
+   - Kabin koltuk seçici, özel odak etiketleri, yırtılabilir barkodlu biniş
+     kartı ve kalkış geçiş perdesi
+   - v3 verileri kayıpsız olarak v4'e otomatik aktarılır
    ========================================================================== */
 
 (function () {
@@ -20,16 +22,21 @@
      Sabitler & Yapılandırma
      ------------------------------------------------------------------------ */
 
-  var STORAGE_KEY = 'focus-flight-state-v3';
+  var STORAGE_KEY = 'focus-flight-state-v4';
+  var MIGRATE_FROM_KEY = 'focus-flight-state-v3';
   var LEGACY_KEYS = ['focus-flight-state-v2', 'focus-flight-state-v1'];
 
+  // Sabit ortalama uçuş hızı (airports.js değiştirilmeden doğrudan buradan yönetilir)
+  var CRUISE_SPEED_KMH = 500;
   var KM_TO_MI = 0.621371;
   var DEFAULT_CRUISE_ALT_FT = 35000;
+
+  // Tüm yakınlaştırma kademeleri eşit oranda +3 artırıldı
   var ZOOM_PRESETS = {
-    ultra: 11,
-    close: 9,
-    medium: 7,
-    wide: 5
+    ultra: 14,
+    close: 12,
+    medium: 10,
+    wide: 8
   };
 
   var LAYER_ORDER = ['satellite', 'dark', 'slate', 'topo', 'gray', 'streets', 'light'];
@@ -85,11 +92,21 @@
     region: 1450
   };
 
-  // Kadran ölçeği: 0..115 => 5..120 dk (1 dk/birim), 115..235 => 120..720 dk (5 dk/birim)
+  var DEFAULT_TAGS = [
+    { name: 'Derin Çalışma', color: '#38bdf8', builtin: true },
+    { name: 'Ders', color: '#f59e0b', builtin: true },
+    { name: 'Kodlama', color: '#34d399', builtin: true },
+    { name: 'Okuma', color: '#60a5fa', builtin: true },
+    { name: 'Tasarım', color: '#fb7185', builtin: true }
+  ];
+
+  var CUSTOM_TAG_PALETTE = ['#2dd4bf', '#fbbf24', '#38bdf8', '#fb7185', '#4ade80', '#f97316', '#93c5fd'];
+
+  // Kadran ölçeği: etiketlerin çakışmaması için geniş yay aralığı
   var DIAL_POS_MIN = 0;
   var DIAL_POS_MID = 115;
   var DIAL_POS_MAX = 235;
-  var DIAL_DEG_PER_POS = 0.65;
+  var DIAL_DEG_PER_POS = 0.84;
   var DIAL_RADIUS = 410;
   var DIAL_CX = 210;
   var DIAL_CY = 422;
@@ -97,6 +114,12 @@
   /* ------------------------------------------------------------------------
      Uygulama Durumu
      ------------------------------------------------------------------------ */
+
+  function cloneDefaultTags() {
+    return DEFAULT_TAGS.map(function (t) {
+      return { name: t.name, color: t.color, builtin: true };
+    });
+  }
 
   function createDefaultState() {
     return {
@@ -107,7 +130,8 @@
       activeFlight: null,
       dialMinutes: 30,
       selectedTag: 'Derin Çalışma',
-      selectedSeat: '12A',
+      selectedSeat: '1A',
+      customTags: cloneDefaultTags(),
       settings: {
         mapLayer: 'satellite',
         defaultCameraMode: 'north',
@@ -132,18 +156,43 @@
   var pickerSelectedCode = null;
   var pickerCandidates = [];
   var pendingBoarding = null;
+  var cabinOccupiedSet = new Set();
   var lastArrivalRecord = null;
   var onboardingRegion = 'ALL';
   var destSearchRegion = 'ALL';
   var chartPeriod = '7d';
 
-  // Canlı kamera durumu
+  // Kalkış geçişi & koçan yırtma kontrolü
+  var takeoffTimer = null;
+  var flightLaunchLock = false;
+  var stubDragging = false;
+  var stubStartY = 0;
+  var stubLastY = 0;
+  var stubStartTime = 0;
+  var stubTorn = false;
+
+  // Canlı kamera & performans bayrakları
   var liveCameraMode = 'north';
   var liveZoomPreset = 'medium';
   var sheetState = 'expanded';
   var lastFlightTickId = null;
   var isProgrammaticMove = false;
   var layerChipTimer = null;
+  var lastHeadingModeState = false;
+  var lastRenderedRot = 0;
+  var lastTimerSecond = -1;
+  var lastRouteFraction = -1;
+  var lastFogDrawMs = 0;
+  var fogRafPending = false;
+
+  // Alt panel parmak sürükleme durumu
+  var sheetDragging = false;
+  var sheetStartY = 0;
+  var sheetCurrentDy = 0;
+  var sheetStartTime = 0;
+  var sheetDragMoved = false;
+
+  // Kadran sürükleme durumu
   var pickerDialPos = minutesToDialPos(30);
   var dialDragging = false;
   var dialStartX = 0;
@@ -167,7 +216,6 @@
   var flightRemLine = null;
   var flightPlaneMarker = null;
   var currentMapRotation = 0;
-  var currentPlaneHeading = 0;
 
   // Ses / Wake Lock / PWA
   var audioCtx = null;
@@ -201,7 +249,7 @@
       'inflight-ui', 'hud-status-pill', 'hud-status-text', 'hud-callsign',
       'btn-inflight-fog', 'btn-inflight-layer', 'btn-inflight-audio',
       'inflight-sheet', 'inflight-handle', 'inflight-mini',
-      'mini-title', 'mini-sub', 'btn-mini-expand', 'inflight-body',
+      'mini-title', 'mini-sub', 'btn-mini-expand', 'inflight-body', 'inflight-drag-zone',
       'live-timer', 'live-phase', 'live-callsign', 'live-seat', 'live-tag', 'live-eta',
       'live-origin-code', 'live-origin-city', 'live-progress-fill', 'live-progress-plane',
       'live-elapsed', 'live-percent', 'live-dest-code', 'live-dest-city',
@@ -209,14 +257,27 @@
       'btn-recenter-plane', 'camera-mode-group', 'camera-zoom-group',
       'live-volume-slider', 'live-sound-presets',
       'btn-pause-flight', 'pause-btn-label', 'btn-abort-flight',
+      'pause-overlay', 'pause-route', 'btn-pause-peek', 'pause-timer', 'pause-dist',
+      'btn-pause-stop', 'btn-pause-resume',
+      'takeoff-screen', 'takeoff-route', 'takeoff-sub', 'takeoff-progress-fill', 'btn-takeoff-now',
       'onboarding-screen', 'onboarding-search-input', 'btn-onboarding-gps',
       'onboarding-filters', 'onboarding-airport-list', 'onboarding-db-note',
-      'modal-dest-search', 'dest-search-input', 'dest-region-filters', 'dest-search-list',
-      'modal-boarding', 'bp-callsign', 'bp-date',
-      'bp-origin-code', 'bp-origin-city', 'bp-dest-code', 'bp-dest-city',
+      'modal-cabin', 'btn-cabin-back', 'cabin-seat-class', 'cabin-seat-code',
+      'cabin-origin-code', 'cabin-origin-city', 'cabin-duration',
+      'cabin-dest-code', 'cabin-dest-city', 'cabin-seat-map',
+      'btn-open-session-type', 'cabin-tag-dot', 'cabin-tag-label', 'btn-cabin-checkin',
+      'session-type-sheet', 'btn-close-session-type', 'session-type-seat-meta',
+      'session-type-list', 'btn-toggle-add-tag', 'add-tag-form', 'new-tag-input',
+      'btn-save-new-tag', 'btn-session-type-done',
+      'modal-boarding', 'btn-bp-back', 'bp-ticket-shell', 'bp-main-card',
+      'bp-origin-code', 'bp-origin-city', 'bp-duration', 'bp-dest-code', 'bp-dest-city',
       'bp-special-badges', 'bp-new-badge', 'bp-military-badge', 'bp-closed-badge',
-      'bp-duration', 'bp-distance', 'bp-gate', 'btn-bp-seat', 'bp-seat',
-      'bp-tag-selector', 'btn-confirm-takeoff',
+      'bp-callsign', 'bp-class', 'bp-distance', 'bp-gate', 'bp-terminal',
+      'btn-bp-seat', 'bp-seat', 'btn-bp-tag', 'bp-tag-label',
+      'bp-stub', 'bp-stub-route', 'bp-stub-callsign', 'bp-stub-date',
+      'bp-stub-class', 'bp-stub-gate', 'bp-stub-seat', 'bp-barcode',
+      'bp-tear-hint', 'btn-confirm-takeoff',
+      'modal-dest-search', 'dest-search-input', 'dest-region-filters', 'dest-search-list',
       'modal-log', 'stamp-count', 'log-subtabs', 'log-panel-stamps', 'passport-stamps',
       'log-panel-history', 'history-filter-select',
       'btn-export-log', 'btn-import-log', 'import-file-input', 'flight-history-list',
@@ -267,12 +328,51 @@
       setTimeout(function () {
         if (el.parentNode) el.parentNode.removeChild(el);
       }, 240);
-    }, 2800);
+    }, 2600);
   }
 
   /* ------------------------------------------------------------------------
-     Biçimlendirme (Süre, Mesafe, Tarih) — Minimum Süre Sınırı Yok
+     Matematik, Hız (500 km/sa), Süre & Deterministik Yardımcılar
      ------------------------------------------------------------------------ */
+
+  function estimateFlightSeconds(distKm) {
+    var d = Math.max(0, Number(distKm) || 0);
+    if (d <= 0) return 1;
+    return Math.max(1, Math.round((d / CRUISE_SPEED_KMH) * 3600));
+  }
+
+  function hashString(str) {
+    var h = 2166136261;
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function getSeatClass(seatCode) {
+    var rowNum = parseInt(String(seatCode || '1A'), 10);
+    return (rowNum >= 1 && rowNum <= 3) ? 'Business' : 'Ekonomi';
+  }
+
+  function findTagObj(name) {
+    var list = state.customTags || DEFAULT_TAGS;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].name === name) return list[i];
+    }
+    return list[0] || DEFAULT_TAGS[0];
+  }
+
+  function ensureTagsValid() {
+    if (!Array.isArray(state.customTags) || !state.customTags.length) {
+      state.customTags = cloneDefaultTags();
+    }
+    var found = state.customTags.some(function (t) { return t && t.name === state.selectedTag; });
+    if (!found) {
+      state.selectedTag = state.customTags[0].name;
+    }
+  }
 
   function formatDuration(seconds, compact) {
     var total = Math.max(0, Math.round(Number(seconds) || 0));
@@ -285,7 +385,7 @@
       if (m === 0) return h + ' sa';
       return compact ? (h + 's ' + m + 'd') : (h + ' sa ' + m + ' dk');
     }
-    if (s === 0 || m >= 10) return m + (compact ? ' dk' : ' dk');
+    if (s === 0 || m >= 10) return m + ' dk';
     return compact ? (m + 'd ' + s + 's') : (m + ' dk ' + s + ' sn');
   }
 
@@ -327,9 +427,9 @@
 
   function formatSpeed() {
     if (state.settings.unit === 'mi') {
-      return Math.round(FA.CRUISE_SPEED_KMH * KM_TO_MI) + ' mph';
+      return Math.round(CRUISE_SPEED_KMH * KM_TO_MI) + ' mph';
     }
-    return FA.CRUISE_SPEED_KMH + ' km/sa';
+    return CRUISE_SPEED_KMH + ' km/sa';
   }
 
   function formatShortDate(iso) {
@@ -349,7 +449,7 @@
   }
 
   function generateCallsign() {
-    return 'FF-' + (100 + Math.floor(Math.random() * 899));
+    return 'OU-' + (100 + Math.floor(Math.random() * 899));
   }
 
   function generateGate() {
@@ -357,14 +457,12 @@
     return letters.charAt(Math.floor(Math.random() * letters.length)) + (1 + Math.floor(Math.random() * 18));
   }
 
-  function nextSeatCode(current) {
-    var seats = ['1A', '3F', '7A', '12A', '12F', '14C', '18A', '21F', '24A', '27D'];
-    var idx = seats.indexOf(current);
-    return seats[(idx + 1) % seats.length];
+  function generateTerminal() {
+    return 'T' + (1 + Math.floor(Math.random() * 3));
   }
 
   /* ------------------------------------------------------------------------
-     Durum Kayıt / Yükleme & Eski Sürüm Temizliği
+     Durum Kayıt / Yükleme & v3 -> v4 Kayıpsız Geçiş
      ------------------------------------------------------------------------ */
 
   function syncDiscoveredSet() {
@@ -389,6 +487,9 @@
   function loadState() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        raw = localStorage.getItem(MIGRATE_FROM_KEY);
+      }
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -397,9 +498,11 @@
           state.settings = Object.assign({}, base.settings, parsed.settings || {});
           if (!Array.isArray(state.history)) state.history = [];
           if (!Array.isArray(state.discoveredCodes)) state.discoveredCodes = [];
+          if (!Array.isArray(state.customTags) || !state.customTags.length) {
+            state.customTags = cloneDefaultTags();
+          }
         }
       }
-      // v1/v2 kayıtlarını sessizce temizle (eski kapalı meydan ID çakışmasını önler)
       for (var k = 0; k < LEGACY_KEYS.length; k += 1) {
         if (localStorage.getItem(LEGACY_KEYS[k])) {
           localStorage.removeItem(LEGACY_KEYS[k]);
@@ -408,6 +511,7 @@
     } catch (err) {
       state = createDefaultState();
     }
+    ensureTagsValid();
     syncDiscoveredSet();
     state.dialMinutes = Math.max(5, Math.min(720, Number(state.dialMinutes) || 30));
     pickerDialPos = minutesToDialPos(state.dialMinutes);
@@ -434,15 +538,15 @@
       setTimeout(function () {
         map.invalidateSize({ animate: false });
         resizeFogCanvas();
-        renderFogOverlay();
-      }, 60);
+        scheduleFogRender(true);
+      }, 80);
     } else if (usingFallbackMap) {
       renderFallbackMap();
     }
   }
 
   /* ------------------------------------------------------------------------
-     Harita Kurulumu & Katman Yönetimi
+     Harita Kurulumu, Katmanlar & Siyah-Karesiz Dönüş Motoru
      ------------------------------------------------------------------------ */
 
   function initMap() {
@@ -455,13 +559,16 @@
 
     map = window.L.map(dom.map, {
       center: [39.5, 31.0],
-      zoom: 5,
+      zoom: 6,
       minZoom: 2,
-      maxZoom: 16,
+      maxZoom: 18,
+      zoomSnap: 1,
       zoomControl: false,
       attributionControl: true,
       worldCopyJump: true,
-      preferCanvas: true
+      preferCanvas: true,
+      fadeAnimation: true,
+      zoomAnimation: true
     });
 
     airportLayerGroup = window.L.layerGroup().addTo(map);
@@ -475,8 +582,8 @@
       if (mapMoveDebounce) clearTimeout(mapMoveDebounce);
       mapMoveDebounce = setTimeout(function () {
         renderAirportDots();
-        renderFogOverlay();
-      }, 80);
+        scheduleFogRender(true);
+      }, 90);
     });
 
     map.on('dragstart', function () {
@@ -489,7 +596,7 @@
     });
 
     resizeFogCanvas();
-    renderFogOverlay();
+    scheduleFogRender(true);
   }
 
   function applyMapLayer(layerKey, showChip) {
@@ -514,6 +621,9 @@
       var opts = {
         attribution: def.attribution,
         maxZoom: def.maxZoom || 18,
+        keepBuffer: 6,
+        updateWhenIdle: false,
+        updateWhenZooming: false,
         crossOrigin: true
       };
       if (def.subdomains) opts.subdomains = def.subdomains;
@@ -539,34 +649,45 @@
     applyMapLayer(nextKey, true);
   }
 
+  // KRİTİK FPS DÜZELTMESİ: invalidateSize() yalnızca mod değiştiğinde 1 kez çalışır!
   function setMapRotation(deg) {
     var target = Number(deg) || 0;
-    // En kısa dönüş açısını seç (355° -> 5° zıplamasın)
     var diff = ((target - currentMapRotation + 540) % 360) - 180;
     currentMapRotation += diff;
 
     var isHeading = (currentView === 'inflight' && liveCameraMode === 'heading');
-    dom['map-rotator'].classList.toggle('is-heading-mode', isHeading);
-    dom['map-rotator'].style.setProperty('--map-rot', currentMapRotation.toFixed(2) + 'deg');
-    dom['map-stage'].style.setProperty('--label-counter-rot', (-currentMapRotation).toFixed(2) + 'deg');
+    var modeChanged = (isHeading !== lastHeadingModeState);
+    var rotChanged = Math.abs(currentMapRotation - lastRenderedRot) > 0.25;
 
-    if (dom['hud-compass'] && dom['hud-compass-needle']) {
-      var showCompass = isHeading && Math.abs(currentMapRotation % 360) > 1;
-      dom['hud-compass'].hidden = !showCompass;
-      dom['hud-compass-needle'].style.transform = 'rotate(' + currentMapRotation.toFixed(1) + 'deg)';
+    if (modeChanged) {
+      lastHeadingModeState = isHeading;
+      dom['map-rotator'].classList.toggle('is-heading-mode', isHeading);
     }
 
-    if (map) {
-      setTimeout(function () {
+    if (modeChanged || rotChanged) {
+      lastRenderedRot = currentMapRotation;
+      dom['map-rotator'].style.setProperty('--map-rot', currentMapRotation.toFixed(2) + 'deg');
+      dom['map-stage'].style.setProperty('--label-counter-rot', (-currentMapRotation).toFixed(2) + 'deg');
+
+      if (dom['hud-compass'] && dom['hud-compass-needle']) {
+        var showCompass = isHeading && Math.abs(currentMapRotation % 360) > 1;
+        dom['hud-compass'].hidden = !showCompass;
+        dom['hud-compass-needle'].style.transform = 'rotate(' + currentMapRotation.toFixed(1) + 'deg)';
+      }
+    }
+
+    if (modeChanged && map) {
+      requestAnimationFrame(function () {
+        if (!map) return;
         map.invalidateSize({ animate: false });
         resizeFogCanvas();
-        renderFogOverlay();
-      }, 40);
+        scheduleFogRender(true);
+      });
     }
   }
 
   /* ------------------------------------------------------------------------
-     Keşif Sisi (Fog of War) Canvas Katmanı
+     Keşif Sisi (Fog of War) Canvas Katmanı — rAF Seyreltmeli
      ------------------------------------------------------------------------ */
 
   function resizeFogCanvas() {
@@ -582,6 +703,21 @@
     }
   }
 
+  function scheduleFogRender(force) {
+    if (!state.settings.fogEnabled || !map || usingFallbackMap) {
+      if (dom['fog-canvas']) dom['fog-canvas'].classList.add('is-hidden');
+      return;
+    }
+    var now = Date.now();
+    if (!force && (now - lastFogDrawMs < 130 || fogRafPending)) return;
+    fogRafPending = true;
+    requestAnimationFrame(function () {
+      fogRafPending = false;
+      lastFogDrawMs = Date.now();
+      renderFogOverlay();
+    });
+  }
+
   function kmToPixelsAt(lat, km) {
     if (!map) return 0;
     var z = map.getZoom();
@@ -593,8 +729,7 @@
     var pt = map.latLngToContainerPoint([lat, lon]);
     var w = dom['map-stage'].clientWidth || window.innerWidth;
     var h = dom['map-stage'].clientHeight || window.innerHeight;
-    // Heading modunda harita container büyütülüp döndürüldüğü için merkez göreli projeksiyon
-    if (Math.abs(currentMapRotation % 360) < 0.01 && !dom['map-rotator'].classList.contains('is-heading-mode')) {
+    if (Math.abs(currentMapRotation % 360) < 0.05 && !lastHeadingModeState) {
       return { x: pt.x, y: pt.y };
     }
     var mapSize = map.getSize();
@@ -639,8 +774,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Picker ekranında yarıçap çemberini net görmek için sisi hafiflet
-    var alpha = currentView === 'picker' ? 0.42 : 0.64;
+    var alpha = currentView === 'picker' ? 0.42 : 0.62;
     ctx.fillStyle = 'rgba(4, 9, 20, ' + alpha + ')';
     ctx.fillRect(0, 0, w, h);
 
@@ -653,14 +787,12 @@
       drawSoftHole(ctx, oPt.x, oPt.y, Math.max(46, kmToPixelsAt(origin.lat, baseKm)));
     }
 
-    // Seçili hedef yarıçap çemberinin içini aç
     if (currentView === 'picker' && origin) {
       var pPt = latLonToStagePx(origin.lat, origin.lon);
-      var dialKm = (state.dialMinutes / 60) * FA.CRUISE_SPEED_KMH;
+      var dialKm = (state.dialMinutes / 60) * CRUISE_SPEED_KMH;
       drawSoftHole(ctx, pPt.x, pPt.y, kmToPixelsAt(origin.lat, dialKm * 1.18));
     }
 
-    // Keşfedilen havalimanları
     var codes = state.discoveredCodes || [];
     for (var i = 0; i < codes.length; i += 1) {
       var a = FA.getByCode(codes[i]);
@@ -670,14 +802,13 @@
       drawSoftHole(ctx, pt.x, pt.y, Math.max(30, kmToPixelsAt(a.lat, 200)));
     }
 
-    // Tamamlanan rota koridorları
-    var maxRoutes = Math.min(state.history.length, 60);
+    var maxRoutes = Math.min(state.history.length, 50);
     for (var r = 0; r < maxRoutes; r += 1) {
       var hItem = state.history[r];
       var o = FA.getByCode(hItem.originCode);
       var d = FA.getByCode(hItem.destCode);
       if (!o || !d) continue;
-      var segs = FA.sampleRoutePoints(o.lat, o.lon, d.lat, d.lon, 10);
+      var segs = FA.sampleRoutePoints(o.lat, o.lon, d.lat, d.lon, 8);
       ctx.strokeStyle = 'rgba(0,0,0,0.85)';
       ctx.lineWidth = Math.max(16, Math.min(68, kmToPixelsAt((o.lat + d.lat) / 2, 120)));
       ctx.lineCap = 'round';
@@ -691,12 +822,11 @@
       ctx.stroke();
     }
 
-    // Aktif uçuş uçağının çevresi ve kat edilen iz
     if (state.activeFlight) {
       var prog = getActiveFlightProgress();
       if (prog) {
         var planePt = latLonToStagePx(prog.lat, prog.lon);
-        drawSoftHole(ctx, planePt.x, planePt.y, Math.max(62, kmToPixelsAt(prog.lat, 260)));
+        drawSoftHole(ctx, planePt.x, planePt.y, Math.max(66, kmToPixelsAt(prog.lat, 260)));
       }
     }
 
@@ -704,7 +834,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Çevrimdışı Yedek Canvas Haritası (Leaflet CDN yoksa)
+     Çevrimdışı Yedek Canvas Haritası
      ------------------------------------------------------------------------ */
 
   function renderFallbackMap() {
@@ -764,14 +894,12 @@
   }
 
   /* ------------------------------------------------------------------------
-     Harita Üzerindeki Havalimanı Noktaları (Home / Inflight)
+     Harita Üzerindeki Havalimanı Noktaları
      ------------------------------------------------------------------------ */
 
   function renderAirportDots() {
     if (!map || !airportLayerGroup) return;
     airportLayerGroup.clearLayers();
-
-    // Picker ekranında sadece yarıçap içi temiz pill işaretçilerini göster
     if (currentView === 'picker') return;
 
     var bounds = map.getBounds();
@@ -790,7 +918,7 @@
         east: bounds.getEast()
       },
       {
-        maxPoints: 110,
+        maxPoints: 95,
         zoom: map.getZoom(),
         includeClosed: state.settings.showClosed,
         includeMilitary: state.settings.showMilitary,
@@ -813,8 +941,7 @@
         iconSize: [14, 14],
         iconAnchor: [7, 7]
       });
-      var m = window.L.marker([a.lat, a.lon], { icon: icon, interactive: false });
-      m.addTo(airportLayerGroup);
+      window.L.marker([a.lat, a.lon], { icon: icon, interactive: false }).addTo(airportLayerGroup);
     }
   }
 
@@ -828,6 +955,11 @@
     dom['picker-ui'].hidden = viewName !== 'picker';
     dom['inflight-ui'].hidden = viewName !== 'inflight';
 
+    if (viewName !== 'inflight') {
+      dom['pause-overlay'].hidden = true;
+      setMapRotation(0);
+    }
+
     if (homeOverlayGroup) homeOverlayGroup.clearLayers();
     if (pickerOverlayGroup) pickerOverlayGroup.clearLayers();
     if (flightOverlayGroup) flightOverlayGroup.clearLayers();
@@ -838,10 +970,6 @@
     flightRemLine = null;
     flightPlaneMarker = null;
 
-    if (viewName !== 'inflight') {
-      setMapRotation(0);
-    }
-
     if (viewName === 'home') {
       renderHomeView();
     } else if (viewName === 'picker') {
@@ -851,7 +979,7 @@
     }
 
     renderAirportDots();
-    renderFogOverlay();
+    scheduleFogRender(true);
   }
 
   function renderHomeView() {
@@ -868,7 +996,6 @@
       subName += ' (' + origin.code + ')';
     }
     dom['home-airport-name'].textContent = subName;
-
     dom['btn-home-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
 
     if (map && homeOverlayGroup) {
@@ -882,28 +1009,24 @@
       window.L.marker([origin.lat, origin.lon], { icon: orbIcon, interactive: false }).addTo(homeOverlayGroup);
 
       isProgrammaticMove = true;
-      map.setView([origin.lat, origin.lon], 5, { animate: true, duration: 0.65 });
-      setTimeout(function () { isProgrammaticMove = false; }, 700);
+      map.setView([origin.lat, origin.lon], 5, { animate: true, duration: 0.6 });
+      setTimeout(function () { isProgrammaticMove = false; }, 650);
     }
   }
 
   /* ------------------------------------------------------------------------
-     Varış Seçici (Referans Uygulama — Kavisli Zaman Kadranı + Yarıçap Halkası)
+     Varış Seçici (Kavisli Zaman Kadranı — 500 km/sa, Etiketler Çakışmaz)
      ------------------------------------------------------------------------ */
 
   function dialPosToMinutes(pos) {
     var p = Math.max(DIAL_POS_MIN, Math.min(DIAL_POS_MAX, pos));
-    if (p <= DIAL_POS_MID) {
-      return Math.round(5 + p);
-    }
+    if (p <= DIAL_POS_MID) return Math.round(5 + p);
     return Math.round(120 + (p - DIAL_POS_MID) * 5);
   }
 
   function minutesToDialPos(min) {
     var m = Math.max(5, Math.min(720, Number(min) || 30));
-    if (m <= 120) {
-      return m - 5;
-    }
+    if (m <= 120) return m - 5;
     return DIAL_POS_MID + (m - 120) / 5;
   }
 
@@ -911,7 +1034,7 @@
     var svg = dom['picker-dial-svg'];
     if (!svg) return;
 
-    var visibleHalfDeg = 34;
+    var visibleHalfDeg = 28;
     var minVisiblePos = Math.max(DIAL_POS_MIN, Math.floor(pickerDialPos - visibleHalfDeg / DIAL_DEG_PER_POS));
     var maxVisiblePos = Math.min(DIAL_POS_MAX, Math.ceil(pickerDialPos + visibleHalfDeg / DIAL_DEG_PER_POS));
 
@@ -928,11 +1051,12 @@
       var labelText = '';
 
       if (mins <= 120) {
-        if (mins % 10 === 0 || mins === 5) {
+        if (mins % 10 === 0) {
           isMajor = true;
           labelText = formatDialTickLabel(mins);
         } else if (mins % 5 === 0) {
-          isMid = true;
+          isMajor = (mins === 5);
+          isMid = (mins !== 5);
         }
       } else {
         if (mins % 60 === 0) {
@@ -944,7 +1068,7 @@
       }
 
       var isCurrent = Math.abs(pos - pickerDialPos) < 0.5;
-      var outerR = DIAL_RADIUS - 22;
+      var outerR = DIAL_RADIUS - 24;
       var len = isMajor ? 18 : (isMid ? 12 : 7);
       var innerR = outerR - len;
 
@@ -953,9 +1077,9 @@
       var x2 = DIAL_CX + innerR * sin;
       var y2 = DIAL_CY - innerR * cos;
 
-      var fade = Math.max(0.15, 1 - Math.abs(angleDeg) / (visibleHalfDeg * 1.05));
-      var stroke = isCurrent ? '#0a0f1c' : (isMajor ? '#334155' : '#94a3b8');
-      var strokeW = isCurrent ? 2.4 : (isMajor ? 1.8 : 1.1);
+      var fade = Math.max(0.14, 1 - Math.abs(angleDeg) / (visibleHalfDeg * 1.04));
+      var stroke = isCurrent ? '#0284c7' : (isMajor ? '#334155' : '#94a3b8');
+      var strokeW = isCurrent ? 2.5 : (isMajor ? 1.8 : 1.1);
 
       parts.push(
         '<line x1="' + x1.toFixed(1) + '" y1="' + y1.toFixed(1) +
@@ -965,13 +1089,13 @@
       );
 
       if (labelText && Math.abs(angleDeg) > 4.2) {
-        var labelR = DIAL_RADIUS - 4;
+        var labelR = DIAL_RADIUS - 6;
         var lx = DIAL_CX + labelR * sin;
         var ly = DIAL_CY - labelR * cos;
         parts.push(
           '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) +
           '" text-anchor="middle" dominant-baseline="middle"' +
-          ' font-size="11.5" font-weight="600" fill="#475569"' +
+          ' font-size="11" font-weight="700" fill="#475569"' +
           ' opacity="' + (fade * 0.92).toFixed(2) + '"' +
           ' transform="rotate(' + angleDeg.toFixed(1) + ' ' + lx.toFixed(1) + ' ' + ly.toFixed(1) + ')">' +
           labelText + '</text>'
@@ -983,8 +1107,69 @@
     var currentMin = dialPosToMinutes(Math.round(pickerDialPos));
     dom['picker-dial-value'].textContent = formatDialShort(currentMin);
     dom['picker-dial-touch'].setAttribute('aria-valuenow', String(currentMin));
-    dom['picker-dial-sub'].textContent = FA.CRUISE_SPEED_KMH + ' km/sa ortalama • ~' +
-      formatDistance((currentMin / 60) * FA.CRUISE_SPEED_KMH);
+    dom['picker-dial-sub'].textContent = CRUISE_SPEED_KMH + ' km/sa ortalama • ~' +
+      formatDistance((currentMin / 60) * CRUISE_SPEED_KMH);
+  }
+
+  function findCandidatesByDuration(origin, targetMinutes, opts) {
+    var all = FA.getAll();
+    var target = Math.max(5, Math.min(720, Number(targetMinutes) || 30));
+    var includeClosed = opts.includeClosed !== false;
+    var includeMilitary = opts.includeMilitary !== false;
+    var limit = opts.limit || 18;
+    var maxTolerance = Math.max(4, target * 0.28);
+    var list = [];
+
+    for (var i = 0; i < all.length; i += 1) {
+      var a = all[i];
+      if (!a || a.code === origin.code) continue;
+      if (a.closed && !includeClosed) continue;
+      if (a.military && !includeMilitary) continue;
+
+      var distKm = FA.haversineKm(origin.lat, origin.lon, a.lat, a.lon);
+      if (!distKm || distKm < 0.5) continue;
+      var secs = estimateFlightSeconds(distKm);
+      var mins = secs / 60;
+      var diff = Math.abs(mins - target);
+      if (diff > maxTolerance) continue;
+
+      var penalty = (a.military ? 1.4 : 0) + (a.closed ? 1.8 : 0);
+      list.push({
+        airport: a,
+        distanceKm: distKm,
+        seconds: secs,
+        minutes: mins,
+        diff: diff,
+        sortScore: diff + penalty
+      });
+    }
+
+    list.sort(function (x, y) { return x.sortScore - y.sortScore; });
+
+    if (!list.length) {
+      for (var j = 0; j < all.length; j += 1) {
+        var b = all[j];
+        if (!b || b.code === origin.code) continue;
+        if (b.closed && !includeClosed) continue;
+        if (b.military && !includeMilitary) continue;
+        var dk = FA.haversineKm(origin.lat, origin.lon, b.lat, b.lon);
+        if (!dk || dk < 0.5) continue;
+        var sc = estimateFlightSeconds(dk);
+        var mn = sc / 60;
+        var df = Math.abs(mn - target);
+        list.push({
+          airport: b,
+          distanceKm: dk,
+          seconds: sc,
+          minutes: mn,
+          diff: df,
+          sortScore: df
+        });
+      }
+      list.sort(function (x, y) { return x.sortScore - y.sortScore; });
+    }
+
+    return { items: list.slice(0, limit) };
   }
 
   function openPickerView() {
@@ -1002,15 +1187,13 @@
     var origin = getOriginAirport();
     if (!origin) return;
 
-    var res = FA.findByDuration(origin, state.dialMinutes, {
+    var res = findCandidatesByDuration(origin, state.dialMinutes, {
       includeClosed: state.settings.showClosed,
       includeMilitary: state.settings.showMilitary,
       limit: 18
     });
 
     pickerCandidates = res.items || [];
-
-    // Mevcut seçili meydan hâlâ listede mi? Değilse en yakın olanı seç
     var exists = pickerCandidates.some(function (item) {
       return item.airport.code === pickerSelectedCode;
     });
@@ -1089,9 +1272,9 @@
 
   function updatePickerRadiusOnly() {
     if (!map || !pickerRadiusCircle) return;
-    var dialKm = (dialPosToMinutes(pickerDialPos) / 60) * FA.CRUISE_SPEED_KMH;
+    var dialKm = (dialPosToMinutes(pickerDialPos) / 60) * CRUISE_SPEED_KMH;
     pickerRadiusCircle.setRadius(Math.max(500, dialKm * 1000));
-    renderFogOverlay();
+    scheduleFogRender(false);
   }
 
   function renderPickerMapOverlays(shouldFit) {
@@ -1101,32 +1284,29 @@
     pickerOverlayGroup.clearLayers();
     pickerPillMarkers.clear();
 
-    var dialKm = (state.dialMinutes / 60) * FA.CRUISE_SPEED_KMH;
+    var dialKm = (state.dialMinutes / 60) * CRUISE_SPEED_KMH;
     var radiusMeters = Math.max(500, dialKm * 1000);
 
-    // Yarıçap çemberi (referans görseldeki gibi yumuşak açık daire)
     pickerRadiusCircle = window.L.circle([origin.lat, origin.lon], {
       radius: radiusMeters,
-      color: 'rgba(226, 232, 240, 0.5)',
+      color: 'rgba(125, 211, 252, 0.55)',
       weight: 1.5,
-      fillColor: '#cbd5e1',
-      fillOpacity: 0.14,
+      fillColor: '#38bdf8',
+      fillOpacity: 0.1,
       interactive: false
     }).addTo(pickerOverlayGroup);
 
-    // Seçili hedefe düz/büyük çember çizgi
     var selectedItem = findCandidate(pickerSelectedCode);
     if (selectedItem) {
-      var linePts = FA.sampleRoutePoints(origin.lat, origin.lon, selectedItem.airport.lat, selectedItem.airport.lon, 32);
+      var linePts = FA.sampleRoutePoints(origin.lat, origin.lon, selectedItem.airport.lat, selectedItem.airport.lon, 30);
       pickerRouteLine = window.L.polyline(linePts, {
-        color: '#ffffff',
+        color: '#f8fafc',
         weight: 2.5,
         opacity: 0.92,
         interactive: false
       }).addTo(pickerOverlayGroup);
     }
 
-    // Başlangıç noktası siyah-beyaz çekirdek
     var oIcon = window.L.divIcon({
       className: 'ff-picker-origin-icon',
       html: '<div class="ff-picker-origin-dot"></div>',
@@ -1135,7 +1315,6 @@
     });
     window.L.marker([origin.lat, origin.lon], { icon: oIcon, interactive: false, zIndexOffset: 500 }).addTo(pickerOverlayGroup);
 
-    // Aday varış hapları (en fazla 10 tanesini haritada göster ki kalabalık olmasın)
     var planeMiniSvg = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg>';
     var visibleList = pickerCandidates.slice(0, 12);
     if (selectedItem && !visibleList.some(function (x) { return x.airport.code === selectedItem.airport.code; })) {
@@ -1179,14 +1358,14 @@
       map.fitBounds(fitTarget, {
         paddingTopLeft: [24, 68],
         paddingBottomRight: [24, 290],
-        maxZoom: 12,
+        maxZoom: 13,
         animate: true,
-        duration: 0.48
+        duration: 0.45
       });
-      setTimeout(function () { isProgrammaticMove = false; }, 520);
+      setTimeout(function () { isProgrammaticMove = false; }, 500);
     }
 
-    renderFogOverlay();
+    scheduleFogRender(true);
   }
 
   function selectPickerDestination(code, shouldFit) {
@@ -1213,7 +1392,7 @@
     var onPointerMove = function (e) {
       if (!dialDragging) return;
       var dx = e.clientX - dialStartX;
-      var nextPos = Math.max(DIAL_POS_MIN, Math.min(DIAL_POS_MAX, dialStartPos - dx / 7.2));
+      var nextPos = Math.max(DIAL_POS_MIN, Math.min(DIAL_POS_MAX, dialStartPos - dx / 7.5));
       pickerDialPos = nextPos;
       state.dialMinutes = dialPosToMinutes(Math.round(nextPos));
       renderDialSvg();
@@ -1268,15 +1447,49 @@
   }
 
   /* ------------------------------------------------------------------------
-     Biniş Kartı & Uçuş Başlatma (Gerçek Süre, Minimum Yok)
+     Kabin Koltuk Seçimi & Özel Odak Etiketi Alt Paneli
      ------------------------------------------------------------------------ */
 
-  function openBoardingModalFor(destAirport) {
+  var OCCUPIED_ICONS = [
+    '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="6" width="16" height="10" rx="1.8"/><path d="M2 18h20v1.5H2z"/></svg>',
+    '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v16H6.5A2.5 2.5 0 0 0 4 21V5.5zM20 5.5A2.5 2.5 0 0 0 17.5 3H13v16h4.5a2.5 2.5 0 0 1 2.5 2V5.5z"/></svg>',
+    '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2h4a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4zm2-2v2h2V5h-2z"/></svg>',
+    '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.3 5.8L20 10l-5.7 2.2L12 18l-2.3-5.8L4 10l5.7-2.2L12 2z"/></svg>'
+  ];
+
+  var SELECTED_SEAT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+
+  function buildOccupiedSeats(originCode, destCode) {
+    var set = new Set();
+    var seed = hashString(originCode + ':' + destCode + ':cabin');
+    var cols = ['A', 'B', 'C', 'D'];
+    for (var row = 1; row <= 12; row += 1) {
+      for (var c = 0; c < cols.length; c += 1) {
+        var code = row + cols[c];
+        if (code === '1A' || code === '4A') continue;
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        if ((seed % 100) < 28) {
+          set.add(code);
+        }
+      }
+    }
+    return set;
+  }
+
+  function openCabinForDestination(destAirport) {
     var origin = getOriginAirport();
     if (!origin || !destAirport || destAirport.code === origin.code) return;
 
     var distKm = FA.haversineKm(origin.lat, origin.lon, destAirport.lat, destAirport.lon);
-    var durationSec = FA.estimateFlightSeconds(distKm);
+    var durationSec = estimateFlightSeconds(distKm);
+    ensureTagsValid();
+    cabinOccupiedSet = buildOccupiedSeats(origin.code, destAirport.code);
+
+    var initialSeat = state.selectedSeat || '1A';
+    var validFormat = /^([1-9]|1[0-2])[ABCD]$/.test(initialSeat);
+    if (!validFormat || cabinOccupiedSet.has(initialSeat)) {
+      initialSeat = '1A';
+    }
 
     pendingBoarding = {
       origin: origin,
@@ -1285,75 +1498,350 @@
       durationSec: durationSec,
       callsign: generateCallsign(),
       gate: generateGate(),
-      seat: state.selectedSeat || '12A',
-      tag: state.selectedTag || 'Derin Çalışma'
+      terminal: generateTerminal(),
+      seat: initialSeat,
+      tag: state.selectedTag
     };
 
-    dom['bp-callsign'].textContent = pendingBoarding.callsign;
-    dom['bp-date'].textContent = formatShortDate(new Date().toISOString());
-    dom['bp-origin-code'].textContent = origin.code;
-    dom['bp-origin-city'].textContent = origin.city;
-    dom['bp-dest-code'].textContent = destAirport.code;
-    dom['bp-dest-city'].textContent = destAirport.city;
-    dom['bp-duration'].textContent = formatDuration(durationSec, false);
-    dom['bp-distance'].textContent = formatDistance(distKm);
-    dom['bp-gate'].textContent = pendingBoarding.gate;
-    dom['bp-seat'].textContent = pendingBoarding.seat;
+    dom['cabin-origin-code'].textContent = origin.code;
+    dom['cabin-origin-city'].textContent = origin.city;
+    dom['cabin-dest-code'].textContent = destAirport.code;
+    dom['cabin-dest-city'].textContent = destAirport.city;
+    dom['cabin-duration'].textContent = formatDuration(durationSec, true);
 
-    var isNew = !discoveredSet.has(destAirport.code);
-    var isMil = Boolean(destAirport.military);
-    var isClosed = Boolean(destAirport.closed);
+    syncCabinSeatHeader();
+    syncCabinTagUI();
+    renderCabinSeatMap();
+    dom['session-type-sheet'].hidden = true;
+    openModal('modal-cabin');
+  }
+
+  function syncCabinSeatHeader() {
+    if (!pendingBoarding) return;
+    dom['cabin-seat-code'].textContent = pendingBoarding.seat;
+    dom['cabin-seat-class'].textContent = getSeatClass(pendingBoarding.seat);
+  }
+
+  function syncCabinTagUI() {
+    if (!pendingBoarding) return;
+    var tagObj = findTagObj(pendingBoarding.tag);
+    dom['cabin-tag-label'].textContent = tagObj.name;
+    dom['cabin-tag-dot'].style.background = tagObj.color;
+    dom['session-type-seat-meta'].textContent = 'Koltuk ' + pendingBoarding.seat + ' • ' + getSeatClass(pendingBoarding.seat);
+  }
+
+  function renderCabinSeatMap() {
+    var container = dom['cabin-seat-map'];
+    if (!container || !pendingBoarding) return;
+
+    var cols = ['A', 'B', 'C', 'D'];
+    var html = [];
+    var pushColHeaders = function () {
+      html.push('<div class="cabin-col-headers"><span>A</span><span>B</span><span></span><span>C</span><span>D</span></div>');
+    };
+
+    html.push('<div class="cabin-section-label">Business</div>');
+    pushColHeaders();
+
+    for (var row = 1; row <= 12; row += 1) {
+      if (row === 4) {
+        html.push('<div class="cabin-section-label is-eco">Ekonomi</div>');
+        pushColHeaders();
+      }
+      var isBiz = row <= 3;
+      html.push('<div class="cabin-row">');
+      for (var c = 0; c < 4; c += 1) {
+        if (c === 2) {
+          html.push('<span class="cabin-row-num">' + String(row).padStart(2, '0') + '</span>');
+        }
+        var seatCode = row + cols[c];
+        var isOccupied = cabinOccupiedSet.has(seatCode);
+        var isSelected = pendingBoarding.seat === seatCode;
+        var cls = 'seat-btn' + (isBiz ? ' is-business' : '');
+        var inner = '';
+        if (isOccupied) {
+          cls += ' is-occupied';
+          inner = OCCUPIED_ICONS[hashString(seatCode) % OCCUPIED_ICONS.length];
+        } else if (isSelected) {
+          cls += ' is-selected';
+          inner = SELECTED_SEAT_ICON;
+        }
+        html.push(
+          '<button type="button" class="' + cls + '" data-seat="' + seatCode + '"' +
+          (isOccupied ? ' disabled aria-label="Dolu koltuk ' + seatCode + '"' : ' aria-label="Koltuk ' + seatCode + ' ' + (isBiz ? 'Business' : 'Ekonomi') + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '"') +
+          '>' + inner + '</button>'
+        );
+      }
+      html.push('</div>');
+    }
+
+    container.innerHTML = html.join('');
+  }
+
+  function renderSessionTypeList() {
+    var container = dom['session-type-list'];
+    if (!container || !pendingBoarding) return;
+    ensureTagsValid();
+
+    var html = [];
+    for (var i = 0; i < state.customTags.length; i += 1) {
+      var t = state.customTags[i];
+      var isSel = pendingBoarding.tag === t.name;
+      html.push(
+        '<button type="button" class="session-tag-pill' + (isSel ? ' is-selected' : '') + '"' +
+        ' data-tag-name="' + escapeHtml(t.name) + '" style="--tag-color:' + escapeHtml(t.color) + '">' +
+          '<span class="tag-dot" aria-hidden="true"></span>' +
+          '<span>' + escapeHtml(t.name) + '</span>' +
+          (!t.builtin ? '<span class="session-tag-del" data-del-tag="' + escapeHtml(t.name) + '" role="button" aria-label="Etiketi sil">×</span>' : '') +
+        '</button>'
+      );
+    }
+    container.innerHTML = html.join('');
+  }
+
+  function addCustomTag() {
+    var raw = (dom['new-tag-input'].value || '').trim();
+    if (!raw) return;
+    var clean = raw.slice(0, 18);
+    var exists = state.customTags.some(function (t) {
+      return t.name.toLowerCase() === clean.toLowerCase();
+    });
+    if (exists) {
+      showToast('Bu etiket zaten ekli', 'warn');
+      return;
+    }
+    var color = CUSTOM_TAG_PALETTE[state.customTags.length % CUSTOM_TAG_PALETTE.length];
+    state.customTags.push({ name: clean, color: color, builtin: false });
+    if (pendingBoarding) pendingBoarding.tag = clean;
+    state.selectedTag = clean;
+    saveState();
+
+    dom['new-tag-input'].value = '';
+    dom['add-tag-form'].hidden = true;
+    renderSessionTypeList();
+    syncCabinTagUI();
+    showToast('"' + clean + '" etiketi eklendi', 'success');
+  }
+
+  /* ------------------------------------------------------------------------
+     Yırtılabilir Biniş Kartı, Barkod & Kalkış Geçiş Perdesi
+     ------------------------------------------------------------------------ */
+
+  function renderBarcodeSvg(seedText) {
+    var svg = dom['bp-barcode'];
+    if (!svg) return;
+    var seed = hashString(seedText);
+    var y = 4;
+    var bars = [];
+    while (y < 82) {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      var h = 2 + (seed % 4);
+      var gap = 2 + ((seed >> 3) % 3);
+      var w = ((seed >> 6) % 5 === 0) ? 46 : 52;
+      bars.push('<rect x="' + (60 - w - 4) + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="1" fill="#0f172a" />');
+      y += h + gap;
+    }
+    svg.innerHTML = bars.join('');
+  }
+
+  function resetBoardingStubVisual() {
+    stubTorn = false;
+    stubDragging = false;
+    var stub = dom['bp-stub'];
+    if (stub) {
+      stub.classList.remove('is-dragging', 'is-torn');
+      stub.style.transform = '';
+      stub.style.opacity = '';
+    }
+    if (dom['bp-tear-hint']) dom['bp-tear-hint'].hidden = false;
+  }
+
+  function openBoardingPassFromCabin() {
+    if (!pendingBoarding) return;
+    closeModal('modal-cabin');
+
+    var p = pendingBoarding;
+    var seatCls = getSeatClass(p.seat);
+    var dateStr = formatShortDate(new Date().toISOString());
+
+    dom['bp-origin-code'].textContent = p.origin.code;
+    dom['bp-origin-city'].textContent = p.origin.city;
+    dom['bp-dest-code'].textContent = p.dest.code;
+    dom['bp-dest-city'].textContent = p.dest.city;
+    dom['bp-duration'].textContent = formatDuration(p.durationSec, true);
+    dom['bp-callsign'].textContent = p.callsign;
+    dom['bp-class'].textContent = seatCls;
+    dom['bp-distance'].textContent = formatDistance(p.distanceKm);
+    dom['bp-gate'].textContent = p.gate;
+    dom['bp-terminal'].textContent = p.terminal;
+    dom['bp-seat'].textContent = p.seat;
+    dom['bp-tag-label'].textContent = p.tag;
+
+    dom['bp-stub-route'].textContent = p.origin.code + ' → ' + p.dest.code;
+    dom['bp-stub-callsign'].textContent = p.callsign;
+    dom['bp-stub-date'].textContent = dateStr;
+    dom['bp-stub-class'].textContent = seatCls;
+    dom['bp-stub-gate'].textContent = p.gate;
+    dom['bp-stub-seat'].textContent = p.seat;
+
+    var isNew = !discoveredSet.has(p.dest.code);
+    var isMil = Boolean(p.dest.military);
+    var isClosed = Boolean(p.dest.closed);
     dom['bp-new-badge'].hidden = !isNew;
     dom['bp-military-badge'].hidden = !isMil;
     dom['bp-closed-badge'].hidden = !isClosed;
     dom['bp-special-badges'].hidden = !(isNew || isMil || isClosed);
 
-    var tagBtns = dom['bp-tag-selector'].querySelectorAll('[data-tag]');
-    for (var i = 0; i < tagBtns.length; i += 1) {
-      tagBtns[i].classList.toggle('is-selected', tagBtns[i].getAttribute('data-tag') === pendingBoarding.tag);
-    }
-
+    renderBarcodeSvg(p.callsign + ':' + p.origin.code + ':' + p.dest.code + ':' + p.seat);
+    resetBoardingStubVisual();
     openModal('modal-boarding');
+  }
+
+  function triggerStubTearAndTakeoff() {
+    if (!pendingBoarding || stubTorn) return;
+    stubTorn = true;
+    var stub = dom['bp-stub'];
+    stub.classList.remove('is-dragging');
+    stub.style.transform = '';
+    stub.style.opacity = '';
+    stub.classList.add('is-torn');
+    if (dom['bp-tear-hint']) dom['bp-tear-hint'].hidden = true;
+    playChime('rip');
+
+    setTimeout(function () {
+      closeModal('modal-boarding');
+      showTakeoffCurtain();
+    }, 280);
+  }
+
+  function showTakeoffCurtain() {
+    if (!pendingBoarding) return;
+    flightLaunchLock = false;
+    dom['takeoff-route'].textContent = pendingBoarding.origin.code + ' → ' + pendingBoarding.dest.code;
+    dom['takeoff-sub'].textContent = 'Kalkış için hazırız. Odak oturumun başlıyor.';
+    dom['takeoff-progress-fill'].style.transition = 'none';
+    dom['takeoff-progress-fill'].style.width = '0%';
+    dom['takeoff-screen'].hidden = false;
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        dom['takeoff-progress-fill'].style.transition = 'width 1.35s linear';
+        dom['takeoff-progress-fill'].style.width = '100%';
+      });
+    });
+
+    if (takeoffTimer) clearTimeout(takeoffTimer);
+    takeoffTimer = setTimeout(function () {
+      finalizeTakeoffLaunch();
+    }, 1450);
+  }
+
+  function finalizeTakeoffLaunch() {
+    if (flightLaunchLock || !pendingBoarding) return;
+    flightLaunchLock = true;
+    if (takeoffTimer) {
+      clearTimeout(takeoffTimer);
+      takeoffTimer = null;
+    }
+    dom['takeoff-screen'].hidden = true;
+    startFlightFromBoarding();
   }
 
   function startFlightFromBoarding() {
     if (!pendingBoarding) return;
-    closeModal('modal-boarding');
-
+    var p = pendingBoarding;
     var nowMs = Date.now();
-    state.selectedSeat = pendingBoarding.seat;
-    state.selectedTag = pendingBoarding.tag;
+    state.selectedSeat = p.seat;
+    state.selectedTag = p.tag;
     state.activeFlight = {
       id: 'fl-' + nowMs,
-      callsign: pendingBoarding.callsign,
-      originCode: pendingBoarding.origin.code,
-      destCode: pendingBoarding.dest.code,
-      distanceKm: pendingBoarding.distanceKm,
-      durationSec: pendingBoarding.durationSec,
-      gate: pendingBoarding.gate,
-      seat: pendingBoarding.seat,
-      tag: pendingBoarding.tag,
+      callsign: p.callsign,
+      originCode: p.origin.code,
+      destCode: p.dest.code,
+      distanceKm: p.distanceKm,
+      durationSec: p.durationSec,
+      gate: p.gate,
+      terminal: p.terminal,
+      seat: p.seat,
+      tag: p.tag,
       startTimeMs: nowMs,
       paused: false,
       pausedAtMs: null,
       pausedAccumMs: 0,
       descentChimePlayed: false,
-      wasNew: !discoveredSet.has(pendingBoarding.dest.code)
+      wasNew: !discoveredSet.has(p.dest.code)
     };
     liveCameraMode = state.settings.defaultCameraMode || 'north';
     sheetState = 'expanded';
+    lastTimerSecond = -1;
+    lastRouteFraction = -1;
     saveState();
 
     playChime('takeoff');
     requestWakeLock();
     setView('inflight');
     startFlightLoop();
-    showToast(pendingBoarding.origin.code + ' → ' + pendingBoarding.dest.code + ' kalkış yapıldı!', 'success');
+    showToast(p.origin.code + ' → ' + p.dest.code + ' kalkış yapıldı!', 'success');
     pendingBoarding = null;
   }
 
+  function initBoardingStubDrag() {
+    var stub = dom['bp-stub'];
+    if (!stub) return;
+
+    var onDown = function (e) {
+      if (stubTorn) return;
+      stubDragging = true;
+      stubStartY = e.clientY;
+      stubLastY = e.clientY;
+      stubStartTime = Date.now();
+      stub.classList.add('is-dragging');
+      if (stub.setPointerCapture) {
+        try { stub.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+    };
+
+    var onMove = function (e) {
+      if (!stubDragging || stubTorn) return;
+      stubLastY = e.clientY;
+      var dy = Math.max(0, e.clientY - stubStartY);
+      stub.style.transform = 'translateY(' + dy.toFixed(1) + 'px) rotate(' + (dy * 0.04).toFixed(2) + 'deg)';
+      stub.style.opacity = String(Math.max(0.2, 1 - dy / 170));
+      if (dy > 110) {
+        stubDragging = false;
+        triggerStubTearAndTakeoff();
+      }
+    };
+
+    var onUp = function () {
+      if (!stubDragging || stubTorn) return;
+      stubDragging = false;
+      var dy = Math.max(0, stubLastY - stubStartY);
+      var dt = Math.max(1, Date.now() - stubStartTime);
+      var vel = dy / dt;
+      if (dy > 70 || (dy > 26 && vel > 0.45)) {
+        triggerStubTearAndTakeoff();
+      } else {
+        stub.classList.remove('is-dragging');
+        stub.style.transform = '';
+        stub.style.opacity = '';
+      }
+    };
+
+    stub.addEventListener('pointerdown', onDown);
+    stub.addEventListener('pointermove', onMove);
+    stub.addEventListener('pointerup', onUp);
+    stub.addEventListener('pointercancel', onUp);
+    stub.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        triggerStubTearAndTakeoff();
+      }
+    });
+  }
+
   /* ------------------------------------------------------------------------
-     Canlı Uçuş Döngüsü & Kamera Takibi (Çok Yakın = zoom 11 dahil)
+     Canlı Uçuş Döngüsü & Akıcı Kamera Takibi (+3 Zoom: 14/12/10/8)
      ------------------------------------------------------------------------ */
 
   function getActiveFlightProgress() {
@@ -1371,8 +1859,6 @@
 
     var remSec = Math.max(0, (totalMs - elapsedMs) / 1000);
     var distRem = Math.max(0, fl.distanceKm * (1 - fraction));
-
-    // Kısa mesafe uçuşlarda tırmanış/alçalma irtifasını mesafeye orantılı ölçekle
     var maxCruiseFt = Math.min(DEFAULT_CRUISE_ALT_FT, Math.max(1800, Math.round(fl.distanceKm * 180)));
     var altFt = maxCruiseFt;
     var phase = 'SEYİR';
@@ -1402,6 +1888,85 @@
     };
   }
 
+  function applySheetState(nextState) {
+    sheetState = nextState;
+    var sheet = dom['inflight-sheet'];
+    sheet.classList.remove('is-dragging');
+    sheet.style.transform = '';
+    sheet.setAttribute('data-sheet-state', sheetState);
+    dom['inflight-handle'].setAttribute('aria-expanded', sheetState === 'expanded' ? 'true' : 'false');
+    if (currentView === 'inflight' && liveCameraMode !== 'free') {
+      centerCameraOnFlight(false);
+    }
+  }
+
+  function initSheetSwipeGestures() {
+    var sheet = dom['inflight-sheet'];
+    var targets = [dom['inflight-handle'], dom['inflight-drag-zone']];
+
+    for (var i = 0; i < targets.length; i += 1) {
+      (function (el, isHandle) {
+        if (!el) return;
+
+        el.addEventListener('pointerdown', function (e) {
+          sheetDragging = true;
+          sheetStartY = e.clientY;
+          sheetCurrentDy = 0;
+          sheetStartTime = Date.now();
+          sheetDragMoved = false;
+          sheet.classList.add('is-dragging');
+          if (el.setPointerCapture) {
+            try { el.setPointerCapture(e.pointerId); } catch (err) {}
+          }
+        });
+
+        el.addEventListener('pointermove', function (e) {
+          if (!sheetDragging) return;
+          var dy = e.clientY - sheetStartY;
+          if (Math.abs(dy) > 5) sheetDragMoved = true;
+
+          if (sheetState === 'expanded') {
+            sheetCurrentDy = Math.max(0, dy);
+            sheet.style.transform = 'translateY(' + sheetCurrentDy.toFixed(1) + 'px)';
+          } else {
+            sheetCurrentDy = Math.min(0, Math.max(-140, dy));
+            sheet.style.transform = 'translateY(' + sheetCurrentDy.toFixed(1) + 'px)';
+          }
+        });
+
+        var endDrag = function () {
+          if (!sheetDragging) return;
+          sheetDragging = false;
+          sheet.classList.remove('is-dragging');
+          var dt = Math.max(1, Date.now() - sheetStartTime);
+          var vel = sheetCurrentDy / dt;
+
+          if (!sheetDragMoved && isHandle) {
+            applySheetState(sheetState === 'expanded' ? 'collapsed' : 'expanded');
+            return;
+          }
+
+          if (sheetState === 'expanded') {
+            if (sheetCurrentDy > 68 || (sheetCurrentDy > 26 && vel > 0.45)) {
+              applySheetState('collapsed');
+            } else {
+              sheet.style.transform = '';
+            }
+          } else {
+            if (sheetCurrentDy < -36 || (sheetCurrentDy < -14 && vel < -0.35)) {
+              applySheetState('expanded');
+            } else {
+              sheet.style.transform = '';
+            }
+          }
+        };
+
+        el.addEventListener('pointerup', endDrag);
+        el.addEventListener('pointercancel', endDrag);
+      })(targets[i], targets[i] === dom['inflight-handle']);
+    }
+  }
+
   function renderInflightStatic() {
     var fl = state.activeFlight;
     if (!fl) return;
@@ -1418,8 +1983,7 @@
     dom['live-dest-code'].textContent = d.code;
     dom['live-dest-city'].textContent = d.city;
     dom['tel-speed'].textContent = formatSpeed();
-    dom['inflight-sheet'].setAttribute('data-sheet-state', sheetState);
-    dom['inflight-handle'].setAttribute('aria-expanded', sheetState === 'expanded' ? 'true' : 'false');
+    applySheetState(sheetState);
     dom['btn-inflight-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
     syncCameraControlButtons();
     syncAudioUI();
@@ -1467,7 +2031,9 @@
       flightPlaneMarker = window.L.marker([o.lat, o.lon], { icon: pIcon, interactive: false, zIndexOffset: 900 }).addTo(flightOverlayGroup);
     }
 
-    updateFlightUI();
+    lastTimerSecond = -1;
+    lastRouteFraction = -1;
+    updateFlightUI(true);
     centerCameraOnFlight(true);
   }
 
@@ -1478,7 +2044,7 @@
         stopFlightLoop();
         return;
       }
-      updateFlightUI();
+      updateFlightUI(false);
     }, 250);
   }
 
@@ -1489,13 +2055,11 @@
     }
   }
 
-  function updateFlightUI() {
+  function updateFlightUI(forceFull) {
     var fl = state.activeFlight;
     if (!fl) return;
     var prog = getActiveFlightProgress();
     if (!prog) return;
-
-    currentPlaneHeading = prog.heading;
 
     if (!fl.paused && prog.fraction >= 0.85 && !fl.descentChimePlayed) {
       fl.descentChimePlayed = true;
@@ -1503,27 +2067,36 @@
       playChime('descent');
     }
 
-    var pct = Math.round(prog.fraction * 100);
-    dom['live-timer'].textContent = formatCountdown(prog.remainingSec);
-    dom['live-phase'].textContent = prog.phase;
-    dom['live-phase'].classList.toggle('is-paused', Boolean(fl.paused));
-    dom['hud-status-text'].textContent = fl.paused ? 'DURAKLATILDI' : 'UÇUŞTA';
-    dom['hud-status-pill'].classList.toggle('is-flying', !fl.paused);
-    dom['hud-status-pill'].classList.toggle('is-paused', Boolean(fl.paused));
-    dom['pause-btn-label'].textContent = fl.paused ? 'Devam Et' : 'Duraklat';
+    var secInt = Math.ceil(prog.remainingSec);
+    if (forceFull || secInt !== lastTimerSecond) {
+      lastTimerSecond = secInt;
+      var pct = Math.round(prog.fraction * 100);
+      dom['live-timer'].textContent = formatCountdown(prog.remainingSec);
+      dom['live-phase'].textContent = prog.phase;
+      dom['live-phase'].classList.toggle('is-paused', Boolean(fl.paused));
+      dom['hud-status-text'].textContent = fl.paused ? 'DURAKLATILDI' : 'UÇUŞTA';
+      dom['hud-status-pill'].classList.toggle('is-flying', !fl.paused);
+      dom['hud-status-pill'].classList.toggle('is-paused', Boolean(fl.paused));
+      dom['pause-btn-label'].textContent = fl.paused ? 'Devam Et' : 'Duraklat';
 
-    dom['live-eta'].textContent = fl.paused ? '--:--' : formatClock(prog.etaMs);
-    dom['live-elapsed'].textContent = formatDuration(prog.elapsedSec, true) + ' geçti';
-    dom['live-percent'].textContent = '%' + pct;
-    dom['live-progress-fill'].style.width = (prog.fraction * 100).toFixed(1) + '%';
-    dom['live-progress-plane'].style.left = (prog.fraction * 100).toFixed(1) + '%';
+      dom['live-eta'].textContent = fl.paused ? '--:--' : formatClock(prog.etaMs);
+      dom['live-elapsed'].textContent = formatDuration(prog.elapsedSec, true) + ' geçti';
+      dom['live-percent'].textContent = '%' + pct;
+      dom['live-progress-fill'].style.width = (prog.fraction * 100).toFixed(1) + '%';
+      dom['live-progress-plane'].style.left = (prog.fraction * 100).toFixed(1) + '%';
 
-    dom['tel-dist-rem'].textContent = formatDistance(prog.distanceRemKm);
-    dom['tel-altitude'].textContent = prog.altitudeFt.toLocaleString('tr-TR') + ' ft';
-    dom['tel-heading'].textContent = String(Math.round(prog.heading)).padStart(3, '0') + '°';
+      dom['tel-dist-rem'].textContent = formatDistance(prog.distanceRemKm);
+      dom['tel-altitude'].textContent = prog.altitudeFt.toLocaleString('tr-TR') + ' ft';
+      dom['tel-heading'].textContent = String(Math.round(prog.heading)).padStart(3, '0') + '°';
 
-    dom['mini-title'].textContent = formatCountdown(prog.remainingSec) + ' • ' + prog.origin.code + ' → ' + prog.dest.code;
-    dom['mini-sub'].textContent = prog.phase + ' • %' + pct;
+      dom['mini-title'].textContent = formatCountdown(prog.remainingSec) + ' • ' + prog.origin.code + ' → ' + prog.dest.code;
+      dom['mini-sub'].textContent = prog.phase + ' • %' + pct;
+
+      if (!dom['pause-overlay'].hidden) {
+        dom['pause-timer'].textContent = formatCountdown(prog.remainingSec);
+        dom['pause-dist'].textContent = formatDistance(prog.distanceRemKm);
+      }
+    }
 
     if (map && flightPlaneMarker) {
       flightPlaneMarker.setLatLng([prog.lat, prog.lon]);
@@ -1532,15 +2105,18 @@
         pEl.style.transform = 'rotate(' + prog.heading.toFixed(1) + 'deg)';
       }
 
-      var trailPts = FA.sampleRoutePoints(prog.origin.lat, prog.origin.lon, prog.lat, prog.lon, 20);
-      var remPts = FA.sampleRoutePoints(prog.lat, prog.lon, prog.dest.lat, prog.dest.lon, 24);
-      if (flightTrailLine) flightTrailLine.setLatLngs(trailPts);
-      if (flightRemLine) flightRemLine.setLatLngs(remPts);
+      if (forceFull || Math.abs(prog.fraction - lastRouteFraction) > 0.002) {
+        lastRouteFraction = prog.fraction;
+        var trailPts = FA.sampleRoutePoints(prog.origin.lat, prog.origin.lon, prog.lat, prog.lon, 18);
+        var remPts = FA.sampleRoutePoints(prog.lat, prog.lon, prog.dest.lat, prog.dest.lon, 20);
+        if (flightTrailLine) flightTrailLine.setLatLngs(trailPts);
+        if (flightRemLine) flightRemLine.setLatLngs(remPts);
+      }
 
-      if (liveCameraMode !== 'free' && liveZoomPreset !== 'fit') {
+      if (!fl.paused && liveCameraMode !== 'free' && liveZoomPreset !== 'fit') {
         centerCameraOnFlight(false);
       }
-      renderFogOverlay();
+      scheduleFogRender(forceFull);
     }
 
     if (!fl.paused && prog.fraction >= 1) {
@@ -1555,6 +2131,7 @@
 
     if (liveZoomPreset === 'fit') {
       setMapRotation(0);
+      if (!forceZoom) return;
       isProgrammaticMove = true;
       var bounds = window.L.latLngBounds(
         [prog.origin.lat, prog.origin.lon],
@@ -1565,13 +2142,13 @@
         paddingTopLeft: [42, 70],
         paddingBottomRight: [42, padBottom],
         animate: true,
-        duration: 0.55
+        duration: 0.45
       });
-      setTimeout(function () { isProgrammaticMove = false; }, 600);
+      setTimeout(function () { isProgrammaticMove = false; }, 500);
       return;
     }
 
-    var targetZoom = ZOOM_PRESETS[liveZoomPreset] || 7;
+    var targetZoom = ZOOM_PRESETS[liveZoomPreset] || 10;
     var z = forceZoom ? targetZoom : map.getZoom();
 
     if (liveCameraMode === 'heading') {
@@ -1581,8 +2158,6 @@
     }
 
     var targetLatLng = window.L.latLng(prog.lat, prog.lon);
-
-    // Mobilde alt panel açıkken uçağı üst yarıda ortala
     if (window.innerWidth < 900 && sheetState === 'expanded') {
       var pt = map.project(targetLatLng, z);
       var shiftY = 128;
@@ -1594,9 +2169,16 @@
       targetLatLng = map.unproject(shifted, z);
     }
 
+    // Küçük piksel oynamalarında gereksiz setView() çağrısı yapma (FPS kazancı)
+    if (!forceZoom && map.getZoom() === z) {
+      var curPt = map.project(map.getCenter(), z);
+      var tgtPt = map.project(targetLatLng, z);
+      if (Math.hypot(curPt.x - tgtPt.x, curPt.y - tgtPt.y) < 1.2) return;
+    }
+
     isProgrammaticMove = true;
-    map.setView(targetLatLng, z, { animate: forceZoom, duration: 0.45 });
-    setTimeout(function () { isProgrammaticMove = false; }, 480);
+    map.setView(targetLatLng, z, { animate: forceZoom, duration: 0.35 });
+    setTimeout(function () { isProgrammaticMove = false; }, forceZoom ? 400 : 40);
   }
 
   function syncCameraControlButtons() {
@@ -1610,6 +2192,21 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+     Tam Ekran Mola / Duraklatma Yönetimi
+     ------------------------------------------------------------------------ */
+
+  function showPauseOverlay() {
+    var fl = state.activeFlight;
+    if (!fl) return;
+    var prog = getActiveFlightProgress();
+    if (!prog) return;
+    dom['pause-route'].textContent = prog.origin.code + ' → ' + prog.dest.code;
+    dom['pause-timer'].textContent = formatCountdown(prog.remainingSec);
+    dom['pause-dist'].textContent = formatDistance(prog.distanceRemKm);
+    dom['pause-overlay'].hidden = false;
+  }
+
   function togglePauseFlight() {
     var fl = state.activeFlight;
     if (!fl) return;
@@ -1619,21 +2216,23 @@
       }
       fl.paused = false;
       fl.pausedAtMs = null;
+      dom['pause-overlay'].hidden = true;
       requestWakeLock();
       showToast('Uçuş devam ediyor', 'success');
     } else {
       fl.paused = true;
       fl.pausedAtMs = Date.now();
       releaseWakeLock();
-      showToast('Uçuş duraklatıldı', 'warn');
+      showPauseOverlay();
     }
     saveState();
-    updateFlightUI();
+    updateFlightUI(true);
   }
 
   function completeActiveFlight(isEarly) {
     stopFlightLoop();
     releaseWakeLock();
+    dom['pause-overlay'].hidden = true;
 
     var fl = state.activeFlight;
     if (!fl) return;
@@ -1674,7 +2273,6 @@
     discoveredSet.add(dest.code);
     state.discoveredCodes = Array.from(discoveredSet);
 
-    // KİLİTLİ ROTA İLERLEYİŞİ: İndiğimiz meydan artık yeni kilitli kalkış noktamız!
     state.homeAirportCode = dest.code;
     state.homeLocked = true;
     state.activeFlight = null;
@@ -1691,14 +2289,10 @@
     dom['arrival-distance'].textContent = formatDistance(actualDist);
     dom['arrival-tag'].textContent = fl.tag;
     dom['arrival-note'].value = '';
-
-    if (wasNew) {
-      dom['arrival-unlock-text'].textContent = 'Yeni keşif mührü açıldı! Sonraki kalkışın: ' + dest.code;
-      dom['arrival-unlock-text'].hidden = false;
-    } else {
-      dom['arrival-unlock-text'].textContent = 'Yeni kilitli kalkış noktan: ' + dest.city + ' (' + dest.code + ')';
-      dom['arrival-unlock-text'].hidden = false;
-    }
+    dom['arrival-unlock-text'].textContent = wasNew
+      ? ('Yeni keşif mührü açıldı! Sonraki kalkışın: ' + dest.code)
+      : ('Yeni kilitli kalkış noktan: ' + dest.city + ' (' + dest.code + ')');
+    dom['arrival-unlock-text'].hidden = false;
 
     openModal('modal-arrival');
   }
@@ -1706,6 +2300,7 @@
   function discardActiveFlight() {
     stopFlightLoop();
     releaseWakeLock();
+    dom['pause-overlay'].hidden = true;
     state.activeFlight = null;
     saveState();
     closeModal('modal-abort');
@@ -1738,7 +2333,7 @@
       var rightHtml = '';
       if (opts.showDistance && origin && a.code !== origin.code) {
         var dKm = FA.haversineKm(origin.lat, origin.lon, a.lat, a.lon);
-        var secs = FA.estimateFlightSeconds(dKm);
+        var secs = estimateFlightSeconds(dKm);
         rightHtml += '<span class="airport-item-dist">' + escapeHtml(formatDuration(secs, true)) + ' • ' + escapeHtml(formatDistance(dKm)) + '</span>';
       }
       if (a.closed) rightHtml += '<span class="airport-item-tag">TARİHİ</span>';
@@ -1953,7 +2548,6 @@
       daySecs[dKey] = (daySecs[dKey] || 0) + sec;
     }
 
-    // Güncel & en iyi seri
     var curStreak = 0;
     var cursor = new Date();
     if (!daySet.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1);
@@ -2009,7 +2603,6 @@
     dom['explore-regions-text'].textContent = regionSet.size + ' / 6';
     dom['explore-regions-bar'].style.width = Math.max(0, rPct).toFixed(1) + '%';
 
-    // Rekorlar
     dom['rec-longest-flight'].textContent = longestSec ? formatDuration(longestSec, false) : '--';
     dom['rec-farthest-route'].textContent = farthestDist ? formatDistance(farthestDist) : '--';
 
@@ -2033,7 +2626,6 @@
     });
     dom['rec-fav-hour'].textContent = favHour;
 
-    // Aktivite grafiği
     var bars = [];
     var now = new Date();
     if (chartPeriod === '7d') {
@@ -2067,7 +2659,6 @@
       '</div>';
     }).join('');
 
-    // Etiket dağılımı
     var tagKeys = Object.keys(tagSecs).sort(function (a, b) { return tagSecs[b] - tagSecs[a]; });
     if (!tagKeys.length) {
       dom['tag-breakdown-list'].innerHTML = '<p class="empty-hint">Veri yok</p>';
@@ -2086,7 +2677,6 @@
       dom['tag-breakdown-list'].innerHTML = tHtml.join('');
     }
 
-    // 12 haftalık ısı haritası (84 hücre)
     var hmHtml = [];
     for (var hi = 83; hi >= 0; hi -= 1) {
       var hDt = new Date(now);
@@ -2103,7 +2693,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Ayarlar & Veritabanı Durumu (Temiz Sivil + Askeri + 7 Tarihi)
+     Ayarlar & Veritabanı Durumu
      ------------------------------------------------------------------------ */
 
   function updateDbStatusText() {
@@ -2138,7 +2728,7 @@
 
   function resetJourney(wipeDatabase) {
     var msg = wipeDatabase
-      ? 'DİKKAT: Tüm uçuş geçmişi, mühürler, kilitli kalkış noktan VE indirilen havalimanı veritabanı silinecek. Devam edilsin mi?'
+      ? 'DİKKAT: Tüm uçuş geçmişi, mühürler, kilitli kalkış noktan, özel etiketlerin VE indirilen havalimanı veritabanı silinecek. Devam edilsin mi?'
       : 'Uçuş geçmişin, mühürlerin ve kilitli kalkış noktan sıfırlanacak (havalimanı veritabanı korunur). Devam edilsin mi?';
 
     if (!window.confirm(msg)) return;
@@ -2146,12 +2736,19 @@
     stopFlightLoop();
     releaseWakeLock();
     stopAmbientSound();
+    dom['pause-overlay'].hidden = true;
+    dom['takeoff-screen'].hidden = true;
 
     var preservedSettings = Object.assign({}, state.settings);
+    var preservedTags = state.customTags.slice();
     state = createDefaultState();
-    if (!wipeDatabase) state.settings = preservedSettings;
+    if (!wipeDatabase) {
+      state.settings = preservedSettings;
+      state.customTags = preservedTags;
+    }
     discoveredSet = new Set();
     saveState();
+    localStorage.removeItem(MIGRATE_FROM_KEY);
 
     closeAllModals();
 
@@ -2319,6 +2916,21 @@
     var ctx = ensureAudioCtx();
     if (!ctx) return;
 
+    if (type === 'rip') {
+      var oscR = ctx.createOscillator();
+      var gR = ctx.createGain();
+      oscR.type = 'triangle';
+      oscR.frequency.setValueAtTime(420, ctx.currentTime);
+      oscR.frequency.exponentialRampToValueAtTime(920, ctx.currentTime + 0.08);
+      gR.gain.setValueAtTime(0.06, ctx.currentTime);
+      gR.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.11);
+      oscR.connect(gR);
+      gR.connect(ctx.destination);
+      oscR.start();
+      oscR.stop(ctx.currentTime + 0.12);
+      return;
+    }
+
     var notes = type === 'landing' ? [784, 659, 523] : (type === 'descent' ? [659, 523] : [587, 784]);
     var t = ctx.currentTime;
     for (var i = 0; i < notes.length; i += 1) {
@@ -2337,7 +2949,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Wake Lock, Bildirimler & PWA Kurulumu
+     Wake Lock, Bildirimler & Yedekleme
      ------------------------------------------------------------------------ */
 
   function requestWakeLock() {
@@ -2361,31 +2973,28 @@
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     if (document.visibilityState === 'visible') return;
     try {
-      new Notification('Focus Flight — Güvenli İniş!', {
+      new Notification('Odak Uçuşu — Güvenli İniş!', {
         body: originCode + ' → ' + destCity + ' (' + destCode + ') uçuşun tamamlandı.',
         icon: './icon.svg'
       });
     } catch (err) {}
   }
 
-  /* ------------------------------------------------------------------------
-     Dışa / İçe Aktarma (Geçmiş Yedeği)
-     ------------------------------------------------------------------------ */
-
   function exportHistoryJson() {
     var payload = {
-      app: 'Focus Flight',
-      version: 3,
+      app: 'Odak Uçuşu',
+      version: 4,
       exportedAt: new Date().toISOString(),
       homeAirportCode: state.homeAirportCode,
       discoveredCodes: state.discoveredCodes,
+      customTags: state.customTags,
       history: state.history
     };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = 'focus-flight-yedek.json';
+    a.download = 'odak-ucusu-yedek.json';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -2407,6 +3016,10 @@
           }
           if (Array.isArray(parsed.discoveredCodes)) {
             state.discoveredCodes = parsed.discoveredCodes;
+          }
+          if (Array.isArray(parsed.customTags) && parsed.customTags.length) {
+            state.customTags = parsed.customTags;
+            ensureTagsValid();
           }
           syncDiscoveredSet();
           saveState();
@@ -2442,7 +3055,7 @@
       dom['btn-home-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
       dom['btn-inflight-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
       dom['setting-fog-enabled'].checked = state.settings.fogEnabled;
-      renderFogOverlay();
+      scheduleFogRender(true);
       renderAirportDots();
     };
     dom['btn-home-fog'].addEventListener('click', toggleFog);
@@ -2460,46 +3073,125 @@
 
     dom['btn-picker-book'].addEventListener('click', function () {
       var item = findCandidate(pickerSelectedCode);
-      if (item) {
-        openBoardingModalFor(item.airport);
-      } else {
-        var direct = FA.getByCode(pickerSelectedCode);
-        if (direct) openBoardingModalFor(direct);
+      var dest = item ? item.airport : FA.getByCode(pickerSelectedCode);
+      if (dest) openCabinForDestination(dest);
+    });
+
+    // Kabin koltuk seçimi & Odak Türü alt paneli
+    dom['btn-cabin-back'].addEventListener('click', function () {
+      dom['session-type-sheet'].hidden = true;
+      closeModal('modal-cabin');
+    });
+
+    dom['cabin-seat-map'].addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-seat]');
+      if (!btn || btn.disabled || !pendingBoarding) return;
+      pendingBoarding.seat = btn.getAttribute('data-seat');
+      state.selectedSeat = pendingBoarding.seat;
+      syncCabinSeatHeader();
+      syncCabinTagUI();
+      renderCabinSeatMap();
+    });
+
+    dom['btn-open-session-type'].addEventListener('click', function () {
+      renderSessionTypeList();
+      dom['add-tag-form'].hidden = true;
+      dom['session-type-sheet'].hidden = false;
+    });
+
+    dom['btn-close-session-type'].addEventListener('click', function () {
+      dom['session-type-sheet'].hidden = true;
+    });
+
+    dom['btn-session-type-done'].addEventListener('click', function () {
+      dom['session-type-sheet'].hidden = true;
+      syncCabinTagUI();
+    });
+
+    dom['session-type-list'].addEventListener('click', function (e) {
+      var delBtn = e.target.closest('[data-del-tag]');
+      if (delBtn) {
+        e.stopPropagation();
+        var delName = delBtn.getAttribute('data-del-tag');
+        state.customTags = state.customTags.filter(function (t) { return t.name !== delName; });
+        ensureTagsValid();
+        if (pendingBoarding && pendingBoarding.tag === delName) {
+          pendingBoarding.tag = state.selectedTag;
+        }
+        saveState();
+        renderSessionTypeList();
+        syncCabinTagUI();
+        return;
+      }
+
+      var pill = e.target.closest('[data-tag-name]');
+      if (!pill || !pendingBoarding) return;
+      var chosen = pill.getAttribute('data-tag-name');
+      pendingBoarding.tag = chosen;
+      state.selectedTag = chosen;
+      saveState();
+      renderSessionTypeList();
+      syncCabinTagUI();
+    });
+
+    dom['btn-toggle-add-tag'].addEventListener('click', function () {
+      dom['add-tag-form'].hidden = !dom['add-tag-form'].hidden;
+      if (!dom['add-tag-form'].hidden) {
+        dom['new-tag-input'].focus();
       }
     });
 
-    // Biniş kartı
+    dom['btn-save-new-tag'].addEventListener('click', addCustomTag);
+    dom['new-tag-input'].addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCustomTag();
+      }
+    });
+
+    dom['btn-cabin-checkin'].addEventListener('click', openBoardingPassFromCabin);
+
+    // Yırtılabilir biniş kartı
+    dom['btn-bp-back'].addEventListener('click', function () {
+      closeModal('modal-boarding');
+      if (pendingBoarding) {
+        syncCabinSeatHeader();
+        syncCabinTagUI();
+        renderCabinSeatMap();
+        openModal('modal-cabin');
+      }
+    });
+
     dom['btn-bp-seat'].addEventListener('click', function () {
-      if (!pendingBoarding) return;
-      pendingBoarding.seat = nextSeatCode(pendingBoarding.seat);
-      dom['bp-seat'].textContent = pendingBoarding.seat;
-    });
-
-    dom['bp-tag-selector'].addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-tag]');
-      if (!btn || !pendingBoarding) return;
-      pendingBoarding.tag = btn.getAttribute('data-tag');
-      var all = dom['bp-tag-selector'].querySelectorAll('[data-tag]');
-      for (var i = 0; i < all.length; i += 1) {
-        all[i].classList.toggle('is-selected', all[i] === btn);
+      closeModal('modal-boarding');
+      if (pendingBoarding) {
+        syncCabinSeatHeader();
+        syncCabinTagUI();
+        renderCabinSeatMap();
+        openModal('modal-cabin');
       }
     });
 
-    dom['btn-confirm-takeoff'].addEventListener('click', startFlightFromBoarding);
-
-    // Canlı uçuş kontrolleri
-    dom['inflight-handle'].addEventListener('click', function () {
-      sheetState = sheetState === 'expanded' ? 'collapsed' : 'expanded';
-      dom['inflight-sheet'].setAttribute('data-sheet-state', sheetState);
-      dom['inflight-handle'].setAttribute('aria-expanded', sheetState === 'expanded' ? 'true' : 'false');
-      if (liveCameraMode !== 'free') centerCameraOnFlight(false);
+    dom['btn-bp-tag'].addEventListener('click', function () {
+      if (!pendingBoarding) return;
+      ensureTagsValid();
+      var idx = -1;
+      for (var i = 0; i < state.customTags.length; i += 1) {
+        if (state.customTags[i].name === pendingBoarding.tag) { idx = i; break; }
+      }
+      var nextTag = state.customTags[(idx + 1) % state.customTags.length].name;
+      pendingBoarding.tag = nextTag;
+      state.selectedTag = nextTag;
+      saveState();
+      dom['bp-tag-label'].textContent = nextTag;
     });
 
+    dom['btn-confirm-takeoff'].addEventListener('click', triggerStubTearAndTakeoff);
+    dom['btn-takeoff-now'].addEventListener('click', finalizeTakeoffLaunch);
+
+    // Canlı uçuş kontrolleri & panel açma
     dom['btn-mini-expand'].addEventListener('click', function () {
-      sheetState = 'expanded';
-      dom['inflight-sheet'].setAttribute('data-sheet-state', 'expanded');
-      dom['inflight-handle'].setAttribute('aria-expanded', 'true');
-      if (liveCameraMode !== 'free') centerCameraOnFlight(false);
+      applySheetState('expanded');
     });
 
     dom['btn-recenter-plane'].addEventListener('click', function () {
@@ -2553,6 +3245,22 @@
 
     dom['btn-pause-flight'].addEventListener('click', togglePauseFlight);
     dom['btn-abort-flight'].addEventListener('click', function () { openModal('modal-abort'); });
+
+    // Tam ekran Mola katmanı düğmeleri
+    dom['btn-pause-peek'].addEventListener('click', function () {
+      dom['pause-overlay'].hidden = true;
+    });
+    dom['btn-pause-resume'].addEventListener('click', function () {
+      if (state.activeFlight && state.activeFlight.paused) {
+        togglePauseFlight();
+      } else {
+        dom['pause-overlay'].hidden = true;
+      }
+    });
+    dom['btn-pause-stop'].addEventListener('click', function () {
+      dom['pause-overlay'].hidden = true;
+      openModal('modal-abort');
+    });
 
     // Abort modal
     dom['btn-abort-resume'].addEventListener('click', function () { closeModal('modal-abort'); });
@@ -2609,7 +3317,7 @@
       closeModal('modal-dest-search');
 
       var distKm = FA.haversineKm(origin.lat, origin.lon, airport.lat, airport.lon);
-      var secs = FA.estimateFlightSeconds(distKm);
+      var secs = estimateFlightSeconds(distKm);
       var item = {
         airport: airport,
         distanceKm: distKm,
@@ -2619,7 +3327,6 @@
         sortScore: 0
       };
 
-      // Seçili meydanı kart listesinin başına ekle ve gerçek süresini (sn dahil) koru
       pickerCandidates = pickerCandidates.filter(function (x) { return x.airport.code !== code; });
       pickerCandidates.unshift(item);
       pickerSelectedCode = code;
@@ -2692,7 +3399,7 @@
         renderPickerCards();
       } else if (currentView === 'inflight') {
         dom['tel-speed'].textContent = formatSpeed();
-        updateFlightUI();
+        updateFlightUI(true);
       }
     });
     dom['setting-fog-enabled'].addEventListener('change', function () {
@@ -2700,13 +3407,13 @@
       saveState();
       dom['btn-home-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
       dom['btn-inflight-fog'].setAttribute('aria-pressed', state.settings.fogEnabled ? 'true' : 'false');
-      renderFogOverlay();
+      scheduleFogRender(true);
       renderAirportDots();
     });
     dom['setting-fog-radius'].addEventListener('change', function () {
       state.settings.fogRadius = dom['setting-fog-radius'].value;
       saveState();
-      renderFogOverlay();
+      scheduleFogRender(true);
     });
     dom['setting-show-military'].addEventListener('change', function () {
       state.settings.showMilitary = dom['setting-show-military'].checked;
@@ -2820,7 +3527,7 @@
     dom['btn-reset-journey'].addEventListener('click', function () { resetJourney(false); });
     dom['btn-reset-all'].addEventListener('click', function () { resetJourney(true); });
 
-    // Modal kapatma düğmeleri ve arka plan tıklaması
+    // Modal kapatma düğmeleri & arka plan tıklaması
     var closeBtns = document.querySelectorAll('[data-close-modal]');
     for (var i = 0; i < closeBtns.length; i += 1) {
       closeBtns[i].addEventListener('click', function () {
@@ -2830,16 +3537,22 @@
     var overlays = document.querySelectorAll('.modal-overlay');
     for (var j = 0; j < overlays.length; j += 1) {
       overlays[j].addEventListener('click', function (e) {
-        if (e.target === this && this.id !== 'modal-abort' && this.id !== 'modal-arrival') {
+        if (
+          e.target === this &&
+          this.id !== 'modal-abort' &&
+          this.id !== 'modal-arrival' &&
+          this.id !== 'modal-cabin' &&
+          this.id !== 'modal-boarding'
+        ) {
           this.hidden = true;
         }
       });
     }
 
-    // Kadran dokunmatik / mouse / tekerlek
     initDialInteractions();
+    initSheetSwipeGestures();
+    initBoardingStubDrag();
 
-    // Havalimanı veritabanı güncellendiğinde yenile
     window.addEventListener('ff:airports-updated', function () {
       updateDbStatusText();
       if (!dom['onboarding-screen'].hidden) refreshOnboardingList();
@@ -2847,19 +3560,17 @@
       renderAirportDots();
     });
 
-    // PWA yükleme istemi
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       deferredInstallPrompt = e;
       if (dom['install-hint']) dom['install-hint'].textContent = 'Yüklemeye hazır';
     });
 
-    // Görünürlük & Wake Lock
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
         if (state.activeFlight && !state.activeFlight.paused) {
           requestWakeLock();
-          updateFlightUI();
+          updateFlightUI(true);
         }
       }
     });
@@ -2895,7 +3606,11 @@
       if (state.activeFlight && FA.getByCode(state.activeFlight.originCode) && FA.getByCode(state.activeFlight.destCode)) {
         setView('inflight');
         startFlightLoop();
-        if (!state.activeFlight.paused) requestWakeLock();
+        if (state.activeFlight.paused) {
+          showPauseOverlay();
+        } else {
+          requestWakeLock();
+        }
       } else if (state.homeAirportCode && FA.getByCode(state.homeAirportCode)) {
         state.activeFlight = null;
         setView('home');
